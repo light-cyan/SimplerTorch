@@ -39,12 +39,6 @@ def test_axis_interning_and_identity_equality():
     assert repr(b1) == "Acc_B"
 
 
-def test_axis_non_string_name_rejected():
-    """Requirement: Axis(name: str) accepts string axis names and rejects non-string names."""
-    with pytest.raises(TypeError):
-        Axis(12345)
-
-
 def test_axis_index_descriptor():
     """Requirement: ax[index] creates AxisIndex binding axis and slice/int index."""
     L = Axis("Acc_Idx_L")

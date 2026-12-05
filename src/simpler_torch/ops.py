@@ -8,7 +8,17 @@ def contract(*operands, on=()):
     if not operands:
         raise ValueError("contract requires at least one operand")
     ops = [as_tensor_with_axes(x) for x in operands]
-    items = [] if on == () else on if isinstance(on, list) else [on]
+    if on == ():
+        items = []
+    elif isinstance(on, (Axis, tuple)):
+        items = [on]
+    elif isinstance(on, list):
+        items = on
+    else:
+        raise TypeError(f"contract on must be Axis, tuple, or list, got {on!r}")
+    for item in items:
+        if not isinstance(item, (Axis, tuple)):
+            raise TypeError(f"contract on item must be Axis or tuple, got {item!r}")
     groups = [i for i in items if isinstance(i, tuple)] + [i for i in items if isinstance(i, Axis)]
     remaining = [list(x._axes) for x in ops]
     ids = [[None] * len(x._axes) for x in ops]
@@ -64,15 +74,23 @@ def cat(*operands, on, to=None):
         raise ValueError("cat requires at least one operand")
     ops = [as_tensor_with_axes(x) for x in operands]
     if isinstance(on, tuple):
+        if len(on) != len(ops):
+            raise ValueError(f"cat on tuple length {len(on)} must match operand count {len(ops)}")
         if to is None:
             raise ValueError(f"cat over differently named axes {on} requires to")
-    else:
+    elif isinstance(on, Axis):
         on = (on,) * len(ops)
+    else:
+        raise TypeError(f"cat on must be Axis or tuple of Axis, got {on!r}")
     ref = ops[0]
+    if on[0] not in ref._axes:
+        raise ValueError(f"cat operand 0 does not have axis {on[0]}")
     base = ref.shape
     del base[on[0]]
     tensors = []
-    for i, (x, axis) in enumerate(zip(ops, on, strict=True)):
+    for i, (x, axis) in enumerate(zip(ops, on)):
+        if axis not in x._axes:
+            raise ValueError(f"cat operand {i} does not have axis {axis}")
         rest = x.shape
         del rest[axis]
         if rest != base:
@@ -103,7 +121,7 @@ def unbind(x, on):
 
 
 def where(cond, x, y):
-    args = [a if isinstance(a, _SCALAR) else as_tensor_with_axes(a) for a in (cond, x, y)]
+    args = [as_tensor_with_axes(cond)] + [a if isinstance(a, _SCALAR) else as_tensor_with_axes(a) for a in (x, y)]
     axes = _union_axes([a for a in args if isinstance(a, TensorWithAxes)])
     values = [a._align_to(axes) if isinstance(a, TensorWithAxes) else a for a in args]
     return TensorWithAxes(torch.where(*values), axes)

@@ -45,6 +45,17 @@ def _binary(op):
     return forward, reverse
 
 
+def _equality(op):
+    def compare(self, other):
+        if isinstance(other, (*_SCALAR, TensorWithAxes)) or (
+            isinstance(other, tuple) and len(other) == 2 and isinstance(other[0], torch.Tensor)
+        ):
+            return self._apply_binary(other, op)
+        return NotImplemented
+
+    return compare
+
+
 def _unary(op):
     def apply(self):
         return TensorWithAxes(op(self._tensor), self._axes)
@@ -96,7 +107,9 @@ class TensorWithAxes:
         if len(axes) == 1 and not isinstance(axes[0], Axis):
             axes = axes[0]
         axes = _axis_list(axes)
-        if len(axes) != len(self._axes) or set(axes) != set(self._axes):
+        if len(axes) != len(set(axes)):
+            raise ValueError(f"duplicate export axes {axes} for tensor axes {self._axes}")
+        if set(axes) != set(self._axes):
             missing = [a for a in self._axes if a not in axes]
             extra = [a for a in axes if a not in self._axes]
             raise ValueError(f"export axes {axes} do not match tensor axes {self._axes}: missing {missing}, unexpected {extra}")
@@ -124,17 +137,25 @@ class TensorWithAxes:
         for item in items:
             new = None
             if isinstance(item, slice):
+                if item.step is not None:
+                    raise ValueError(f"rename syntax does not accept step, got {item!r}")
                 source, new = item.start, item.stop
+                if new is None:
+                    raise ValueError(f"rename requires a target Axis after ':', got {item!r}")
                 if isinstance(source, AxisIndex):
                     if not isinstance(source.index, slice):
                         raise ValueError(f"renaming {source.axis} to {new} requires a slice index, got {source.index!r}")
                     axis, idx = source.axis, source.index
-                else:
+                elif isinstance(source, Axis):
                     axis, idx = source, slice(None)
-            else:
+                else:
+                    raise TypeError(f"rename source must be Axis or AxisIndex, got {source!r}")
+            elif isinstance(item, AxisIndex):
                 axis, idx = item.axis, item.index
                 if not isinstance(idx, slice) and (isinstance(idx, bool) or not isinstance(idx, int)):
                     raise TypeError(f"index on axis {axis} must be a slice or int, got {idx!r}")
+            else:
+                raise TypeError(f"subscript item must be AxisIndex or rename slice, got {item!r}")
             pos = self._axes.index(axis)
             if pos in seen:
                 raise ValueError(f"axis {axis} is specified more than once")
@@ -159,6 +180,8 @@ class TensorWithAxes:
         on = _axis_list(on)
         if not on:
             raise ValueError("merge requires at least one axis in on")
+        if len(set(on)) != len(on):
+            raise ValueError(f"duplicate axes {on} in merge")
         pos = [self._axes.index(a) for a in on]
         first = min(pos)
         before = [p for p in range(first) if p not in pos]
@@ -186,11 +209,22 @@ class TensorWithAxes:
 
     def apply(self, fn, *args, on=None, to=None, **kwargs):
         if on is None:
+            if to is not None:
+                raise ValueError("apply with to requires a single Axis in on")
             out = fn(self._tensor, *args, **kwargs)
             dims = None
+        elif isinstance(on, Axis):
+            dims = [self._axes.index(on)]
+            out = fn(self._tensor, *args, dim=dims[0], **kwargs)
+        elif isinstance(on, list):
+            if not on:
+                raise ValueError("apply requires at least one axis in on")
+            if to is not None:
+                raise ValueError("apply with to requires a single Axis in on")
+            dims = [self._axes.index(a) for a in on]
+            out = fn(self._tensor, *args, dim=dims, **kwargs)
         else:
-            dims = [self._axes.index(on)] if isinstance(on, Axis) else [self._axes.index(a) for a in on]
-            out = fn(self._tensor, *args, dim=dims[0] if isinstance(on, Axis) else dims, **kwargs)
+            raise TypeError(f"apply on must be None, Axis, or list of Axis, got {on!r}")
         if isinstance(out, tuple):
             return tuple(self._wrap_output(o, dims, to) for o in out)
         return self._wrap_output(out, dims, to)
@@ -226,8 +260,8 @@ class TensorWithAxes:
     __le__ = _binary(operator.le)[0]
     __gt__ = _binary(operator.gt)[0]
     __ge__ = _binary(operator.ge)[0]
-    __eq__ = _binary(operator.eq)[0]
-    __ne__ = _binary(operator.ne)[0]
+    __eq__ = _equality(operator.eq)
+    __ne__ = _equality(operator.ne)
     __neg__ = _unary(operator.neg)
     __pos__ = _unary(operator.pos)
     __abs__ = _unary(operator.abs)

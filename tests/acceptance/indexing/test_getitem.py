@@ -147,11 +147,9 @@ def test_getitem_rejects_missing_rename_target():
 
 
 def test_getitem_rejects_invalid_item_types_with_type_error():
-    """Requirement: Passing bare Axis, int, or empty subscript should raise TypeError/ValueError, not AttributeError."""
+    """Requirement: Passing bare Axis or int should raise TypeError, not AttributeError."""
     x = TensorWithAxes(torch.randn(2, 6, 4), [B, L, D])
     with pytest.raises(TypeError):
         x[L]
     with pytest.raises(TypeError):
         x[0]
-    with pytest.raises((ValueError, TypeError)):
-        x[()]

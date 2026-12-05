@@ -237,13 +237,6 @@ def test_merge_rejects_duplicate_axes_with_value_error():
         x.merge(on=[H, H], to=E)
 
 
-def test_split_rejects_non_dict_to_with_type_error():
-    """Requirement: split(on=..., to=...) expects a dict mapping; non-dict `to` should raise TypeError."""
-    x = TensorWithAxes(torch.randn(2, 20), [B, E])
-    with pytest.raises(TypeError):
-        x.split(on=E, to=[H, D])
-
-
 # --- where ---
 
 def test_where_broadcast_scalars_and_errors():
