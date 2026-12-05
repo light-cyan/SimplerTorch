@@ -1,0 +1,12 @@
+# Private working files
+/draft*.md
+/TODO*.md
+
+# Temporary verification tests
+/tests/temporary/
+
+# Python and virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
