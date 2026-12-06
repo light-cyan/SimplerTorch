@@ -1,4 +1,6 @@
 # simpler-torch 使用教程
+[English](../en/tutorial.md) | 简体中文
+
 本教程按从核心概念到综合实战的顺序介绍 `simpler-torch` 的完整用法。文中示例统一使用 `import simpler_torch as storch`（也可按需 `from simpler_torch import ...`）。
 
 

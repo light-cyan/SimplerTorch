@@ -1,4 +1,6 @@
 # 编译、自动求导与注意事项
+[English](../en/compile-and-caveats.md) | 简体中文
+
 本文档汇总 `simpler-torch` 在 `torch.compile`、`autograd`、性能权衡以及各算子边界约束中的关键准则与常见误区。
 
 
