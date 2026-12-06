@@ -17,7 +17,7 @@ from simpler_torch import Axes, NamedTensor, bind, cat, contract, stack, unbind,
 def test_design_doc_comprehensive_example() -> None:
     """Requirement: The complete end-to-end example from design/named-tensor-design.md executes and matches native PyTorch."""
     torch.manual_seed(42)
-    B, L, S, H, D, E, In, Out = Axes("Ex_B", "Ex_L", "Ex_S", "Ex_H", "Ex_D", "Ex_E", "Ex_In", "Ex_Out")
+    B, L, S, H, D, E, In, Out = Axes("Ex_B Ex_L Ex_S Ex_H Ex_D Ex_E Ex_In Ex_Out")
 
     x_raw = torch.randn(2, 6, 32)
     w_q_raw = torch.randn(32, 32)
@@ -33,9 +33,9 @@ def test_design_doc_comprehensive_example() -> None:
     w_v = (w_v_raw, [In, Out])
 
     x_kv = x[L:S]
-    Q = contract(x, w_q, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
-    K_new = contract(x_kv, w_k, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
-    V_new = contract(x_kv, w_v, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    Q = contract(x, w_q, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    K_new = contract(x_kv, w_k, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    V_new = contract(x_kv, w_v, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
 
     k_cache = (k_cache_raw, [B, H, S, D])
     v_cache = (v_cache_raw, [B, H, S, D])
@@ -49,10 +49,10 @@ def test_design_doc_comprehensive_example() -> None:
     bias_cache = bind(bias_cache_raw, L, S)
     attn_bias = bias_cache[L[:6], S[:16]]
 
-    raw_scores = contract(Q, K, on=D) / math.sqrt(Q.shape[D]) + attn_bias
+    raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D]) + attn_bias
     scores = where(causal_mask, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, on=S).merge(by=(H, D), to=E)
+    out = contract(attn, V, over=S).merge(by=(H, D), to=E)
     out_tensor = out.tensor(B, L, E)
 
     # Independent native reference.

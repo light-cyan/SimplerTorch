@@ -245,6 +245,8 @@ class NamedTensor:
         to: Axis | None = None,
         **kwargs: Any,
     ) -> NamedTensor | tuple[NamedTensor, ...]:
+        if "keepdim" in kwargs:
+            raise ValueError("apply does not accept keepdim; use missing-axis broadcasting after reduction")
         if on is None:
             if to is not None:
                 raise ValueError("apply with to requires a single Axis in on")

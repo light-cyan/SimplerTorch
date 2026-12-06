@@ -97,8 +97,8 @@ def test_axis_index_descriptor() -> None:
 
 
 def test_axes_namespace_sequence_unpacking_and_uniqueness() -> None:
-    """Requirement: Axes(*names) implements Sequence[Axis], exposes attributes, supports unpacking, and rejects duplicates."""
-    ns = Axes("Acc_N1", "Acc_N2", "Acc_N3")
+    """Requirement: Axes(*names) splits whitespace-separated strings, validates non-empty/identifiers/uniqueness, and implements Sequence[Axis]."""
+    ns = Axes("Acc_N1 Acc_N2", "Acc_N3")
     assert isinstance(ns, Sequence)
     a, b, c = ns
     assert a is ns.Acc_N1 is Axis("Acc_N1")
@@ -108,11 +108,19 @@ def test_axes_namespace_sequence_unpacking_and_uniqueness() -> None:
     assert ns[0] is a and ns[-1] is c and ns[1:] == (b, c)
     assert b in ns and ns.index(b) == 1 and ns.count(a) == 1
     assert list(reversed(ns)) == [c, b, a]
-    assert repr(ns) == "Axes('Acc_N1', 'Acc_N2', 'Acc_N3')"
-    assert list(Axes()) == []
+    assert repr(ns) == "Axes('Acc_N1 Acc_N2 Acc_N3')"
     assert list(Axes("Acc_Single")) == [Axis("Acc_Single")]
+    assert list(Axes("Acc_N1 Acc_N2 Acc_N3")) == [a, b, c]
     with pytest.raises(ValueError):
-        Axes("Acc_Dup", "Acc_Other", "Acc_Dup")
+        Axes()
+    with pytest.raises(ValueError):
+        Axes("   ")
+    with pytest.raises(ValueError):
+        Axes("Acc_Dup Acc_Other", "Acc_Dup")
+    with pytest.raises(ValueError):
+        Axis("1invalid")
+    with pytest.raises(ValueError):
+        Axes("Acc_Ok 1invalid")
 
 
 def test_construction_valid_forms_and_zero_dim() -> None:
@@ -133,7 +141,6 @@ def test_construction_valid_forms_and_zero_dim() -> None:
     assert NamedTensor(torch.tensor(3.25)).ndim == 0
     assert NamedTensor(torch.tensor(3.25), []).ndim == 0
     assert NamedTensor(torch.tensor(3.25), ()).ndim == 0
-    assert NamedTensor(torch.tensor(3.25), Axes()).ndim == 0
 
 
 def test_construction_validation_errors() -> None:
@@ -217,7 +224,6 @@ def test_tensor_export_ordering_and_validation() -> None:
     assert s.tensor().shape == ()
     assert s.tensor([]).shape == ()
     assert s.tensor(()).shape == ()
-    assert s.tensor(Axes()).shape == ()
 
     # Validation errors on mismatch / duplicates.
     with pytest.raises(ValueError, match="Acc_E_E"):

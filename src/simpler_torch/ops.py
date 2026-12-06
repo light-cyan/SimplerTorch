@@ -23,11 +23,11 @@ def _axis_sort_key(ops: list[NamedTensor], axis: Axis) -> tuple[tuple[tuple[int,
     return (positions, axis.name)
 
 
-def contract(*operands: TensorLike, on: Axis | AxisPair | Iterable[Axis | AxisPair] = ()) -> NamedTensor:
+def contract(*operands: TensorLike, over: Axis | AxisPair | Iterable[Axis | AxisPair]) -> NamedTensor:
     if not operands:
         raise ValueError("contract requires at least one operand")
     ops = [as_named_tensor(x) for x in operands]
-    items: list[Axis | AxisPair] = [on] if isinstance(on, (Axis, AxisPair)) else list(on)
+    items: list[Axis | AxisPair] = [over] if isinstance(over, (Axis, AxisPair)) else list(over)
     pairs: list[AxisPair] = []
     shared: list[Axis] = []
     for item in items:
@@ -36,7 +36,7 @@ def contract(*operands: TensorLike, on: Axis | AxisPair | Iterable[Axis | AxisPa
         elif isinstance(item, Axis):
             shared.append(item)
         else:
-            raise TypeError(f"contract on item must be Axis or AxisPair, got {item!r}")
+            raise TypeError(f"contract over item must be Axis or AxisPair, got {item!r}")
     pairs.sort(key=lambda p: _pair_sort_key(ops, p))
     shared.sort(key=lambda a: _axis_sort_key(ops, a))
     groups: list[AxisPair | Axis] = [*pairs, *shared]

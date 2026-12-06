@@ -2,7 +2,7 @@
 
 ## 核心架构思想
 `simpler-torch` 在公开语义层将张量维度建模为集合映射，在实现层通过私有字段 `_tensor: torch.Tensor` 与 `_axes: list[Axis]` 维护底层线性存储与具名维度的对应关系：
-- **内部集合映射与边界显式定序**：纯具名算子通过无序目标参数 `on`（基于 `collections.abc.Iterable`）按名定位维度；涉及物理内存排布或原生模块槽位约定的操作通过有序参数 `by`、`to` 及进出边界 `bind(tensor, *axes)`、`x.tensor(*axes)`、`x.via(...)`（基于 `collections.abc.Sequence`）显式声明维度顺序。
+- **内部集合映射与边界显式定序**：纯具名算子通过无序参数 `over`（`contract` 缩并指标集）与 `on`（`apply`、`cat`、`split`、`unbind` 目标轴，均基于 `collections.abc.Iterable`）按名定位维度；涉及物理内存排布或原生模块槽位约定的操作通过有序参数 `by`、`to` 及进出边界 `bind(tensor, *axes)`、`x.tensor(*axes)`、`x.via(...)`（基于 `collections.abc.Sequence`）显式声明维度顺序。
 - **完整静态类型体系与轻量化多态分派**：全库采用 Python 3.12 严格静态类型注解统一约束公开接口与内部函数，运行期仅保留重载参数的多态分支判别（如区分单个 `Axis` 与容器）及维度长度、唯一性等代数语义校验。
 - **零追踪阻抗与整图编译透明**：维度与配对元数据采用实例驻留与轻量普通对象表示，全部张量运算直接落到底层 `torch.einsum`、`permute`、`reshape`、`flip`、切片、`cat`、`stack`、`unbind`、`where` 与原生 `nn.Module` 调用，确保 `autograd` 反向传播与 `torch.compile(..., fullgraph=True)`（含 `dynamic=True` 动态形状）整图无断裂捕获。
 
@@ -20,13 +20,13 @@
 ## 核心实现机制
 
 ### 实例驻留、配对描述符与静态类型体系
-- **`Axis` 与 `AxisPair` 双重驻留**：`Axis.__new__(cls, name)` 与 `AxisPair` 分别通过带 `@torch.compiler.assume_constant_result` 装饰器的模块级驻留函数 `_intern_axis` 与 `_intern_pair` 在全局池中驻留唯一实例，仅在首次构造时绑定槽位属性（省略 `__init__`）并直接继承 `object.__hash__` 与 `object.__eq__`。同名 `Axis` 与同序列 `AxisPair` 天然具备值相等性与可哈希性，可直接存入 `set` / `frozenset` 并在 `@torch.compile(fullgraph=True)` 内完成常量折叠。
-- **`Sequence` 与 `Iterable` 类型分层**：`Axes` 实现 `Sequence[Axis]`（提供 `__getitem__` 与 `__len__`），使 `Axes`、`list[Axis]`、`tuple[Axis, ...]` 统一归入 `Sequence[Axis]`；无序参数 `on` 统一注解为 `Axis | AxisPair | Iterable[Axis | AxisPair]`（`contract`）或 `Axis | Iterable[Axis] | None`（`apply`），有序参数 `by`、`to` 与进出边界统一注解为 `Sequence[Axis]`。
+- **`Axis` 与 `AxisPair` 双重驻留**：`Axis.__new__(cls, name)`（校验 `name.isidentifier()`）与 `AxisPair` 分别通过带 `@torch.compiler.assume_constant_result` 装饰器的模块级驻留函数 `_intern_axis` 与 `_intern_pair` 在全局池中驻留唯一实例，仅在首次构造时绑定槽位属性（省略 `__init__`）并直接继承 `object.__hash__` 与 `object.__eq__`。同名 `Axis` 与同序列 `AxisPair` 天然具备值相等性与可哈希性，可直接存入 `set` / `frozenset` 并在 `@torch.compile(fullgraph=True)` 内完成常量折叠；`Axes(*names: str)` 对各参数按空白字符切分合并并校验非空、合法标识符与唯一性后构造有序命名空间。
+- **`Sequence` 与 `Iterable` 类型分层**：`Axes` 实现 `Sequence[Axis]`（提供 `__getitem__` 与 `__len__`），使 `Axes`、`list[Axis]`、`tuple[Axis, ...]` 统一归入 `Sequence[Axis]`；无序参数 `over`（`contract` 必填参数）与 `on`（`apply`）分别注解为 `Axis | AxisPair | Iterable[Axis | AxisPair]` 与 `Axis | Iterable[Axis] | None`，有序参数 `by`、`to` 与进出边界统一注解为 `Sequence[Axis]`。
 
 ### 局部整数动态映射与收缩绑定
-`contract` 将 `on` 规整为收缩项列表后分两步构造 `torch.einsum` 的确定性子列表参数：
+`contract(*operands, over)` 将必填参数 `over` 规整为收缩项列表后分两步构造 `torch.einsum` 的确定性子列表参数：
 1. 先解析全部 `AxisPair` 项（校验长度等于操作数个数、至少含 2 个有效 `Axis` 项且各轴等长，`skip` 位置跳过对应操作数），按操作数位置消费参与收缩的维度并分配紧凑整数下标；再对全部共享 `Axis` 项按操作数顺序匹配剩余未消费维度（校验持有数 `>= min(2, len(operands))` 及等长）并分配整数下标。
-2. 再按操作数顺序遍历各操作数 `_axes` 中剩余的自由维度，校验跨操作数同名自由轴长度相等并分配后续整数下标，使 `on` 传入无序 `set` / `frozenset` 时依然生成完全确定性的 `torch.einsum(t0, ids0, ..., out_ids)` 调用。
+2. 再按操作数顺序遍历各操作数 `_axes` 中剩余的自由维度，校验跨操作数同名自由轴长度相等并分配后续整数下标，使 `over` 传入无序 `set` / `frozenset` 或显式空可迭代对象时依然生成完全确定性的 `torch.einsum(t0, ids0, ..., out_ids)` 调用。
 
 ### 按轴局部索引、负步长翻转与同步改名
 `NamedTensor.__getitem__` 将括号内各项映射至 `self._axes` 中互异的源维度位置后分三步执行：
@@ -37,11 +37,11 @@
 ### 对齐广播、结构重塑与模块桥接
 - **对齐广播**：内部方法 `_align_to(target_axes)` 将已有维度 `permute` 至目标相对顺序，并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where` 统一复用。
 - **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`merge(by, to)` 按 `by` 序列次序聚拢目标维度并通过 `math.prod` 计算展平长度；`split(on, to)` 在目标轴原位按 `to` 映射键序 `reshape` 拆分。
-- **`apply` 与 `via` 双通道桥接**：`apply` 将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
+- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim` 关键字参数，并将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
 
 
 ## 测试与验证规划
 测试套件按主题划分为三个核心验证模块：
 - `tests/topics/axes_and_getitem/test_axes_and_getitem.py`：验证跨作用域 `Axis` 与 `AxisPair` 驻留相等性、`skip` 链式配对、`Axes` 的 `Sequence[Axis]` 行为、`bind` / `.tensor(*axes)` 进出边界校验，以及 `[]` 的改名、对称互换、正负步长切片、单点消维与切片赋名组合。
-- `tests/topics/ops_and_algebra/test_ops_and_algebra.py`：验证 `contract`（同名、异名 `&` 配对、`skip` 占位、`set` / `frozenset` 集合 `on` 与外积）、`cat`（单轴与 `&` 配对）、`stack`、`unbind`、`merge(by, to)`、`split(on, to)`、`where`、`apply`（含集合 `on=x.axes - {B}`）、`via`（覆盖 `nn.Embedding`、`nn.Linear`、`nn.LayerNorm`、`nn.Conv2d`、`nn.GroupNorm` 及 `0` 长度批次）以及全套运算符。
+- `tests/topics/ops_and_algebra/test_ops_and_algebra.py`：验证 `contract`（必填 `over`、同名、异名 `&` 配对、`skip` 占位、`set` / `frozenset` 集合与显式空 `over=()`）、`cat`（单轴与 `&` 配对）、`stack`、`unbind`、`merge(by, to)`、`split(on, to)`、`where`、`apply`（含集合 `on=x.axes - {B}` 与 `keepdim` 拒绝校验）、`via`（覆盖 `nn.Embedding`、`nn.Linear`、`nn.LayerNorm`、`nn.Conv2d`、`nn.GroupNorm` 及 `0` 长度批次）以及全套运算符（含 `*` 的哈达玛积与外积）。
 - `tests/topics/autograd_and_compile/test_autograd_and_compile.py`：对照原生 PyTorch 多头注意力与 `nn.Module` 模块验证前向数值与反向梯度一致，并使用 `torch.compile(..., fullgraph=True)` 与 `dynamic=True` 验证包含局部 `Axes`、`{H, S & L}` 集合收缩、负步长翻转、`via` 与 `where` 的整图零断裂捕获。

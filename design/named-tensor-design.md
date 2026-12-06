@@ -4,14 +4,14 @@
 `simpler-torch` 以运行时维度对象（`Axis`）作为张量维度的唯一标识，将多维张量运算建立在具名维度集合与键值映射的关系代数之上，并把线性内存的位置顺序收拢至进出原生 `torch.Tensor` 的边界：
 - **内部集合映射，边界显式定序**：在 `simpler-torch` 体系内部，张量的维度形态由维度集合 `frozenset[Axis]` 与长度字典 `dict[Axis, int]` 表征，所有算子均通过 `Axis` 身份直接定位目标维度；位置顺序仅在入口绑定（`bind(tensor, B, L, E)`、`NamedTensor(tensor, B, L, E)` 或 `(tensor, [B, L, E])`）、末尾维模块桥接（`x.via(...)`）与出口导出（`x.tensor(B, L, E)`）边界显式指定。
 - **维度角色与瞬时长度解耦，同算子对齐严格等长**：`Axis` 标识特定张量上某一维度的语义角色，单轴切片、同名拼接与变长算子均可沿用原维度名承载更新后的长度；而在同一次多张量运算中，各操作数共有的同名维度或显式配对维度长度必须严格相等（即便长度为 `1` 也严格校验），跨维度广播完全通过对缺失维度自动扩展外积完成。
-- **显式 `on=`、`by=` 与 `to=` 维度流转**：无序目标维度（收缩、归约、拼接、拆解与单轴拆分）统一通过 `on=` 指定（跨操作数异名配对通过 `&` 构造 `AxisPair`，多轴场景统一接受任意 `Iterable`，天然支持集合运算）；依赖物理排布次序的源维度序列（多维合并 `merge` 与模块槽位桥接 `via`）统一通过 `by=` 指定有序 `Sequence`；所有生成、拆分、合并或换绑结果维度的操作统一通过 `to=` 绑定目标维度。
+- **显式 `over=`、`on=`、`by=` 与 `to=` 维度流转**：跨操作数求和缩并消去的无序指标集通过 `over=` 指定（`contract`）；在现有轴上执行归约、拼接、拆解与单轴拆分的无序目标维度通过 `on=` 指定（`apply`、`cat`、`unbind`、`split`；跨操作数异名配对均通过 `&` 构造 `AxisPair`，多轴场景统一接受任意 `Iterable`，天然支持集合运算）；依赖物理排布次序的源维度序列通过 `by=` 指定有序 `Sequence`（`merge`、`via`）；所有生成、拆分、合并或换绑结果维度的操作统一通过 `to=` 绑定目标维度。
 - **宽进严出与零侵入生态桥接**：多张量函数与二元运算符直接接受 `NamedTensor` 实例或 `(tensor, axes)` 原生二元组并统一返回 `NamedTensor`；通过 `apply` 与 `via` 无侵入桥接 `torch.nn.functional` 函数与原生 `torch.nn.Module` 模块，底层直接映射为原生 PyTorch 算子内核，天然支持 `autograd` 自动求导与 `torch.compile` 整图捕获。
 
 
 ## 维度对象与命名空间
 
 ### Axis 对象与跨作用域互通
-每个维度由 `Axis(name: str)` 实例表示。同名 `Axis` 在创建时按名称驻留为同一实例，使不同函数或不同模块各自声明的同名维度（如局部声明的 `B`、`L`、`E`）在跨函数传参与运算时天然等价互通，且等价关系仅在 `Axis` 实例之间成立。
+每个维度由 `Axis(name: str)` 实例表示（要求 `name` 为合法 Python 标识符，否则抛出 `ValueError`）。同名 `Axis` 在创建时按名称驻留为同一实例，使不同函数或不同模块各自声明的同名维度（如局部声明的 `B`、`L`、`E`）在跨函数传参与运算时天然等价互通，且等价关系仅在 `Axis` 实例之间成立。
 
 `Axis` 实例支持下标语法 `ax[index]`，生成绑定了目标维度的下标描述符 `AxisIndex(axis=ax, index=index)`，用于在张量的 `[]` 操作中定位待变换的维度：
 - **切片下标**：支持任意正步长与负步长切片（如 `L[:10]`、`L[:-1]`、`S[::-1]`、`S[8:2:-2]`），变换后保留该维度。
@@ -21,13 +21,13 @@
 `Axis` 实例与占位符常量 `skip` 支持通过 `&` 运算符链式组合为配对描述符 `AxisPair`（如 `E & In`、`S & L`、`skip & skip & S & L`）。`AxisPair` 按元素序列驻留为同一可哈希实例，按操作数位置一对一记录各操作数参与配对的维度，`skip` 标识对应位置的操作数跳过该组收缩配对，并可直接放入 `set` 或 `frozenset` 集合中。
 
 ### Axes 维度命名空间
-`Axes(*names: str)` 实现 `collections.abc.Sequence[Axis]`，一行构造有序维度命名空间对象，每个名称绑定为同名属性 `Axis(name)`，同时支持属性读取、下标访问、长度查询与按声明顺序解包赋值（单次调用内校验名称唯一性，传入重复名称时抛出 `ValueError`）：
+`Axes(*names: str)` 实现 `collections.abc.Sequence[Axis]`，接收一个或多个以空白字符分隔维度名的字符串参数，按顺序切分并合并（校验合并结果非空、各项均为合法 Python 标识符且互异，违反时抛出 `ValueError`），一行构造有序维度命名空间对象并将每个名称绑定为同名属性 `Axis(name)`，同时支持属性读取、下标访问、长度查询与按声明顺序解包赋值：
 
 ```python
-Ax = Axes("B", "L", "S", "H", "D", "E")
+Ax = Axes("B L S", "H D E")
 B, L, S, H, D, E = Ax
 # 或直接一行解包声明局部维度变量：
-B, L, E = Axes("B", "L", "E")
+B, L, E = Axes("B L E")
 ```
 
 
@@ -52,7 +52,7 @@ B, L, E = Axes("B", "L", "E")
 - 对接模型最终输出返回值，或多输入、多状态等具备复杂位置约定的外部黑盒模块（如 `nn.LSTM`、第三方整块算子）时，通过 `x.tensor(*axes)` 显式声明物理顺序导出，并在需要继续参与具名运算时通过 `bind` 重新绑定为 `NamedTensor`。
 
 ```python
-B, L, E = Axes("B", "L", "E")
+B, L, E = Axes("B L E")
 x = bind(torch.randn(8, 16, 256), B, L, E)
 
 embed_dim = x.shape[E]                                         # 256
@@ -73,7 +73,7 @@ raw_b_e_l = x.tensor(B, E, L)                                  # shape=(8, 256, 
 若改名后的维度与张量保留的其他维度重名，由构造校验抛出 `ValueError`。
 
 ```python
-B, L, S, H, D, In, Out, L_pred = Axes("B", "L", "S", "H", "D", "In", "Out", "L_pred")
+B, L, S, H, D, In, Out, L_pred = Axes("B L S H D In Out L_pred")
 x = bind(torch.randn(8, 16, 4, 64), B, L, H, D)
 w = bind(torch.randn(256, 512), In, Out)
 attn = bind(torch.randn(8, 4, 16, 16), B, H, L, S)
@@ -89,29 +89,27 @@ shifted = x[L[:-1]: L_pred]                    # 错位切片并绑定新轴名 
 
 ## 维度收缩、结构变换与条件选择算子
 
-### contract：同名收缩、异名配对收缩与外积
-`contract(*operands, on=()) -> NamedTensor` 对一个或多个输入操作数（`NamedTensor` 或 `(tensor, axes)`）在 `on` 指定的维度上执行乘积求和收缩，结果持有全部剩余自由维度的集合。
+### contract：同名收缩与异名配对收缩
+`contract(*operands, over) -> NamedTensor` 对一个或多个输入操作数（`NamedTensor` 或 `(tensor, axes)`）在 `over` 指定的维度上执行乘积求和收缩，结果持有全部剩余自由维度的集合。
 
-`on` 的类型为 `Axis | AxisPair | Iterable[Axis | AxisPair]`，无序接受单个收缩项或任意可迭代收缩项集合（同时支持 `set`、`frozenset`、`list`、`tuple`、`Axes` 等可迭代容器；至少传入 1 个操作数，空操作数调用抛出 `ValueError`）：
-- **单个共享维度 `on=D`**：在含有维度 `D` 的操作数之间对齐收缩并消去 `D`，要求持有 `D` 的操作数个数不少于 `min(2, len(operands))`，否则抛出 `ValueError`。
-- **跨操作数异名配对 `on=E & In`**：`AxisPair` 将不同操作数的指定维度配对收缩，配对链长度等于操作数个数且至少包含 2 个有效 `Axis` 项，第 `i` 项指定第 `i` 个操作数参与该组收缩的维度（3 个及以上操作数时，其余操作数位置填 `skip`，如 `on=skip & S & L`）。例如 `contract(x, W, on=E & In)` 直接将 `x` 的 `E` 与 `W` 的 `In` 缩并消去；又如 `attn` 持有 `{B, H, L, S}`、`V` 持有 `{B, L, H, D}` 时，`contract(attn, V, on=S & L)` 先将 `attn` 的 `S` 与 `V` 的 `L` 配对消费，保留 `attn` 的查询维 `L`，结果维度集合为 `{B, H, L, D}`。
-- **多组无序收缩集合 `on={item_1, item_2, ...}` 或 `on=(item_1, item_2, ...)`**：任意 `Iterable` 容器用于同时执行多组收缩，其中每一项均可为单个共享 `Axis` 或配对 `AxisPair`（如 `on={D, S}`、`on=(D, S)`、`on=[H, S & L]`，或直接通过集合运算传入 `on=(A.axes & B.axes) - {B}`）。同一操作数的同一维度在单次调用中仅可被消费一次；同时包含 `AxisPair` 与共享 `Axis` 时，先消费全部 `AxisPair` 再在剩余维度中匹配共享 `Axis`，结果与容器元素顺序无关。
-- **外积与逐元素相乘 `on=()`**：当 `on` 为空可迭代对象时保留全部输入维度，共有同名维度对齐相乘，各自独有维度张成外积。
+`over` 为必填关键字参数，类型为 `Axis | AxisPair | Iterable[Axis | AxisPair]`，无序接受单个收缩项或任意可迭代收缩项集合（同时支持 `set`、`frozenset`、`list`、`tuple`、`Axes` 等可迭代容器；至少传入 1 个操作数，空操作数调用抛出 `ValueError`）：
+- **单个共享维度 `over=D`**：在含有维度 `D` 的操作数之间对齐收缩并消去 `D`，要求持有 `D` 的操作数个数不少于 `min(2, len(operands))`，否则抛出 `ValueError`。
+- **跨操作数异名配对 `over=E & In`**：`AxisPair` 将不同操作数的指定维度配对收缩，配对链长度等于操作数个数且至少包含 2 个有效 `Axis` 项，第 `i` 项指定第 `i` 个操作数参与该组收缩的维度（3 个及以上操作数时，其余操作数位置填 `skip`，如 `over=skip & S & L`）。例如 `contract(x, W, over=E & In)` 直接将 `x` 的 `E` 与 `W` 的 `In` 缩并消去；又如 `attn` 持有 `{B, H, L, S}`、`V` 持有 `{B, L, H, D}` 时，`contract(attn, V, over=S & L)` 先将 `attn` 的 `S` 与 `V` 的 `L` 配对消费，保留 `attn` 的查询维 `L`，结果维度集合为 `{B, H, L, D}`。
+- **多组无序收缩集合 `over={item_1, item_2, ...}` 或 `over=(item_1, item_2, ...)`**：任意 `Iterable` 容器用于同时执行多组收缩，其中每一项均可为单个共享 `Axis` 或配对 `AxisPair`（如 `over={D, S}`、`over=(D, S)`、`over=[H, S & L]`，或直接通过集合运算传入 `over=(A.axes & B.axes) - {B}`；显式传入空可迭代对象如 `over=()` 或空集合运算结果时自然退化为保留全部维度的乘积）。同一操作数的同一维度在单次调用中仅可被消费一次；同时包含 `AxisPair` 与共享 `Axis` 时，先消费全部 `AxisPair` 再在剩余维度中匹配共享 `Axis`，结果与容器元素顺序无关。
 
 同一收缩组内的配对维度之间，以及剩余自由维度中跨操作数共有的同名维度之间，长度必须严格相等，违反时抛出指明维度名、操作数位置与具体长度的 `ValueError`。
 
 ```python
-B, L, S, H, D, D_v, E, In, Out = Axes("B", "L", "S", "H", "D", "D_v", "E", "In", "Out")
+B, L, S, H, D, D_v, E, In, Out = Axes("B L S H D D_v E In Out")
 Q = bind(torch.randn(8, 16, 4, 64), B, L, H, D)
 K = bind(torch.randn(8, 4, 20, 64), B, H, S, D)
 V = bind(torch.randn(8, 4, 20, 32), B, H, S, D_v)
 W = (torch.randn(256, 512), [In, Out])
 x = bind(torch.randn(8, 16, 256), B, L, E)
 
-scores = contract(Q, K, on=D)                    # 共享轴 D 收缩 -> {B: 8, L: 16, H: 4, S: 20}
-chained = contract(Q, K, V, on={D, S})           # 多组无序收缩（set / tuple / list 等价） -> {B: 8, L: 16, H: 4, D_v: 32}
-proj = contract(x, W, on=E & In)                 # 异名轴配对收缩 -> {B: 8, L: 16, Out: 512}
-outer = contract(Q[B[0], H[0], D[0]], K[B[0], H[0], D[0]])  # on=() 外积 -> {L: 16, S: 20}
+scores = contract(Q, K, over=D)                  # 共享轴 D 收缩 -> {B: 8, L: 16, H: 4, S: 20}
+chained = contract(Q, K, V, over={D, S})         # 多组无序收缩（set / tuple / list 等价） -> {B: 8, L: 16, H: 4, D_v: 32}
+proj = contract(x, W, over=E & In)               # 异名轴配对收缩 -> {B: 8, L: 16, Out: 512}
 ```
 
 ### cat：同名或异名维度拼接
@@ -138,7 +136,7 @@ outer = contract(Q[B[0], H[0], D[0]], K[B[0], H[0], D[0]])  # on=() 外积 -> {L
 `simpler-torch` 提供两类互补的实例方法，分别无侵入桥接按 `dim=` 选轴的函数算子与按末尾位置槽位约定运行的 `torch.nn.Module` 模块。
 
 ### apply：逐元素与按轴函数桥接
-`x.apply(fn, *args, on=None, to=None, **kwargs)` 用于桥接 `torch` 与 `torch.nn.functional` 中的逐元素变换、按轴归一化、归约与选优算子：
+`x.apply(fn, *args, on=None, to=None, **kwargs)` 用于桥接 `torch` 与 `torch.nn.functional` 中的逐元素变换、按轴归一化、归约与选优算子（禁止在 `**kwargs` 中传入 `keepdim`，传入时抛出 `ValueError`，归约消维后统一通过缺失轴按名广播参与后续运算）：
 - **逐元素保形变换（`on=None, to=None`）**：适用于与维度排列无关的逐元素算子（如 `F.gelu`、`torch.exp`、`F.dropout`），直接调用 `fn` 作用于底层张量并校验输出 `shape` 与输入一致，结果保留原维度映射。
 - **按轴变换与归约（指定无序目标 `on`）**：`on` 的类型为 `Axis | Iterable[Axis] | None`，支持单个 `Axis` 或任意非空互异可迭代维度集合（包括 `set`、`frozenset`、`list`、`tuple`、`Axes`，如 `on=S` 或 `on=x.axes - {B}`；空集合或重复轴抛出 `ValueError`），自动转换为对应的底层整数下标或下标列表作为 `dim=` 传入 `fn`：
   - **显式绑定新轴名（传入单轴 `on` 与 `to`）**：校验输出阶数及除 `on` 外的各轴长度保持一致，无论 `on` 维长度是否变化，一律将输出该维度绑定为 `to`；
@@ -167,7 +165,7 @@ class MLP(torch.nn.Module):
         self.fc2 = torch.nn.Linear(d_ff, d_model)
 
     def forward(self, x: NamedTensor) -> NamedTensor:
-        E, F_ax = Axes("E", "F")
+        E, F_ax = Axes("E F")
         return x + x.via(self.ln, by=E).via(self.fc1, by=E, to=F_ax).apply(F.gelu).via(self.fc2, by=F_ax, to=E)
 
 # 零消耗追加末尾维（Embedding）与多维槽位对齐（Conv2d）：
@@ -182,11 +180,12 @@ feat = video.via(conv2d_layer, by=(C_in, H, W), to=(C_out, H, W))  # {B, T, C_in
 - **与标量运算**：另一侧为 `int`、`float`、`bool` 时直接与底层张量逐元素运算，支持正向（`x * 0.5`）与反向（`1.0 - x`）调用，维度集合保持原样。
 - **张量间运算**：两侧均为带轴张量（或一侧为 `(tensor, axes)` 二元组）时，校验两侧共有同名维度的长度严格相等（违反时抛出包含维度名与两侧长度的 `ValueError`），对各自缺失的维度自动补 `1` 执行外积广播，结果维度集合为两侧维度集合的并集。
 
-消维归约与缺失轴广播可直接组合完成按轴中心化或归一化：
+消维归约与缺失轴广播可直接组合完成按轴中心化或归一化，两张量的逐元素哈达玛积与跨异名轴外积建议直接使用 `*` 完成：
 
 ```python
 s_max, _ = scores.apply(torch.max, on=S)
 centered = scores - s_max                      # s_max 自动在缺失的 S 维扩展广播
+outer = q_vec * k_vec                          # {L} * {S} -> {L, S} 外积
 ```
 
 ### 支持的运算符集合
@@ -204,7 +203,7 @@ import torch
 import torch.nn.functional as F
 from simpler_torch import Axes, bind, cat, contract, where
 
-B, L, S, H, D, E, In, Out = Axes("B", "L", "S", "H", "D", "E", "In", "Out")
+B, L, S, H, D, E, In, Out = Axes("B L S H D E In Out")
 
 # 1. 入口绑定：输入序列与线性层权重
 x = bind(torch.randn(8, 6, 256), B, L, E)
@@ -214,9 +213,9 @@ w_v = (torch.randn(256, 256), [In, Out])
 
 # 2. 同源分流（将键值分支序列维换绑为 S）并投影拆分为多头
 x_kv = x[L: S]
-Q = contract(x, w_q, on=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
-K_new = contract(x_kv, w_k, on=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
-V_new = contract(x_kv, w_v, on=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
+Q = contract(x, w_q, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
+K_new = contract(x_kv, w_k, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
+V_new = contract(x_kv, w_v, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
 
 # 3. 沿同名轴 S 拼接历史 KV Cache（长度由 10 + 6 更新为 16）
 k_cache = (torch.randn(8, 4, 10, 64), [B, H, S, D])
@@ -233,9 +232,9 @@ bias_cache = bind(torch.zeros(2048, 2048), L, S)
 attn_bias = bias_cache[L[:6], S[:16]]                      # {L: 6, S: 16}, float
 
 # 5. 注意力打分、where 掩码选择、Softmax、多头合并与出口定序导出
-raw_scores = contract(Q, K, on=D) / math.sqrt(Q.shape[D]) + attn_bias
+raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D]) + attn_bias
 scores = where(causal_mask, raw_scores, -math.inf)
 attn = scores.apply(F.softmax, on=S)
-out = contract(attn, V, on=S).merge(by=(H, D), to=E)
+out = contract(attn, V, over=S).merge(by=(H, D), to=E)
 out_tensor = out.tensor(B, L, E)                           # 导出 torch.Tensor, shape=(8, 6, 256)
 ```

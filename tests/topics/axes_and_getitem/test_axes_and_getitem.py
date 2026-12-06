@@ -19,15 +19,21 @@ def _expected_slice(t: torch.Tensor, dim: int, s: slice) -> torch.Tensor:
 
 
 def test_axis_interning_across_scopes() -> None:
-    B, L = Axes("B", "L")
+    B, L = Axes("B L")
     assert _declare_b() is B
     assert Axis("L") is L
     assert Axes("B").B is B
     assert B is not L
 
 
+def test_axis_name_validation() -> None:
+    for bad in ("", " ", "1B", "B-1", "B L", "B.L"):
+        with pytest.raises(ValueError):
+            Axis(bad)
+
+
 def test_axis_pair_interning_and_skip_chaining() -> None:
-    E, In, S, L = Axes("E", "In", "S", "L")
+    E, In, S, L = Axes("E In S L")
     p1 = E & In
     p2 = _declare_pair()
     assert isinstance(p1, AxisPair)
@@ -56,7 +62,7 @@ def test_axis_index_descriptor() -> None:
 
 
 def test_axes_sequence_attributes_and_unpacking() -> None:
-    Ax = Axes("B", "L", "E")
+    Ax = Axes("  B   L\tE\n")
     assert isinstance(Ax, Sequence)
     B, L, E = Ax
     assert (Ax.B, Ax.L, Ax.E) == (B, L, E)
@@ -67,22 +73,35 @@ def test_axes_sequence_attributes_and_unpacking() -> None:
     assert E in Ax
     assert Ax.index(L) == 1
     assert list(Ax) == [Axis("B"), Axis("L"), Axis("E")]
+    assert repr(Ax) == "Axes('B L E')"
+
+    grouped = Axes("B L S", "H D E")
+    assert list(grouped) == [Axis("B"), Axis("L"), Axis("S"), Axis("H"), Axis("D"), Axis("E")]
+    assert (grouped.B, grouped.S, grouped.H, grouped.E) == (Axis("B"), Axis("S"), Axis("H"), Axis("E"))
+    assert repr(grouped) == "Axes('B L S H D E')"
+    assert list(Axes("B", "L", "E")) == [B, L, E]
 
 
-def test_axes_duplicate_names() -> None:
+def test_axes_validation_errors() -> None:
     with pytest.raises(ValueError):
-        Axes("B", "L", "B")
+        Axes()
+    for bad in ("", "   \t\n ", "B L B", "B 1L", "B, L", "B-1 L"):
+        with pytest.raises(ValueError):
+            Axes(bad)
+    for bad_args in (("", "   "), ("B L", "L E"), ("B L", "1E")):
+        with pytest.raises(ValueError):
+            Axes(*bad_args)
 
 
 def test_construction_and_bind_validation() -> None:
-    B, L, E = Axes("B", "L", "E")
+    B, L, E = Axes("B L E")
     with pytest.raises(ValueError, match=r"\(2, 3\).*B"):
         bind(torch.randn(2, 3), B)
     with pytest.raises(ValueError, match="B"):
         NamedTensor(torch.randn(2, 3), B, B)
     assert bind(torch.randn(2, 3, 4), B, L, E).axes == {B, L, E}
     assert bind(torch.randn(2, 3, 4), [B, L, E]).axes == {B, L, E}
-    assert bind(torch.randn(2, 3, 4), Axes("B", "L", "E")).axes == {B, L, E}
+    assert bind(torch.randn(2, 3, 4), Axes("B L E")).axes == {B, L, E}
     assert NamedTensor(torch.randn(2, 3), (B, L)).axes == {B, L}
     assert NamedTensor(torch.randn(5), L).axes == {L}
     assert bind(torch.tensor(1.5)).ndim == 0
@@ -90,7 +109,7 @@ def test_construction_and_bind_validation() -> None:
 
 
 def test_metadata_properties() -> None:
-    B, L, E = Axes("B", "L", "E")
+    B, L, E = Axes("B L E")
     x = bind(torch.randn(8, 16, 4, dtype=torch.float64), B, L, E)
     assert x.axes == frozenset({B, L, E})
     assert x.shape == {B: 8, L: 16, E: 4}
@@ -115,18 +134,18 @@ def test_scalar_item_bool_repr() -> None:
 
 
 def test_tensor_export_order() -> None:
-    B, L, E = Axes("B", "L", "E")
+    B, L, E = Axes("B L E")
     raw = torch.randn(2, 3, 4)
     x = bind(raw, B, L, E)
     assert torch.equal(x.tensor(B, L, E), raw)
     assert torch.equal(x.tensor(E, B, L), raw.permute(2, 0, 1))
     assert torch.equal(x.tensor([L, E, B]), raw.permute(1, 2, 0))
     assert torch.equal(x.tensor((B, E, L)), raw.permute(0, 2, 1))
-    assert torch.equal(x.tensor(Axes("B", "L", "E")), raw)
+    assert torch.equal(x.tensor(Axes("B L E")), raw)
 
 
 def test_tensor_export_validation() -> None:
-    B, L, E, D = Axes("B", "L", "E", "D")
+    B, L, E, D = Axes("B L E D")
     x = bind(torch.randn(2, 3, 4), B, L, E)
     with pytest.raises(ValueError, match="E"):
         x.tensor(B, L)
@@ -137,7 +156,7 @@ def test_tensor_export_validation() -> None:
 
 
 def test_getitem_rename() -> None:
-    B, L, S, H, D, In, Out = Axes("B", "L", "S", "H", "D", "In", "Out")
+    B, L, S, H, D, In, Out = Axes("B L S H D In Out")
     raw = torch.randn(8, 16, 4, 6)
     x = bind(raw, B, L, H, D)
     x_kv = x[L:S]
@@ -148,7 +167,7 @@ def test_getitem_rename() -> None:
 
 
 def test_getitem_symmetric_swap() -> None:
-    B, H, L, S = Axes("B", "H", "L", "S")
+    B, H, L, S = Axes("B H L S")
     raw = torch.randn(2, 3, 4, 5)
     attn = bind(raw, B, H, L, S)
     swapped = attn[L:S, S:L]
@@ -157,7 +176,7 @@ def test_getitem_symmetric_swap() -> None:
 
 
 def test_getitem_positive_slices_and_int_index() -> None:
-    B, L, H, D = Axes("B", "L", "H", "D")
+    B, L, H, D = Axes("B L H D")
     raw = torch.randn(8, 16, 4, 6)
     x = bind(raw, B, L, H, D)
     sub = x[L[:10], B[0]]
@@ -173,7 +192,7 @@ def test_getitem_positive_slices_and_int_index() -> None:
     [slice(None, None, -1), slice(None, None, -2), slice(8, 2, -2), slice(None, 3, -1), slice(-2, None, -3), slice(2, 8, -1), slice(100, -100, -4)],
 )
 def test_getitem_negative_step(s: slice) -> None:
-    B, S, D = Axes("B", "S", "D")
+    B, S, D = Axes("B S D")
     raw = torch.randn(3, 16, 5)
     x = bind(raw, B, S, D)
     out = x[S[s]]
@@ -183,7 +202,7 @@ def test_getitem_negative_step(s: slice) -> None:
 
 
 def test_getitem_multiple_negative_steps() -> None:
-    B, S, D = Axes("B", "S", "D")
+    B, S, D = Axes("B S D")
     raw = torch.randn(4, 16, 5)
     out = bind(raw, B, S, D)[S[::-2], B[0], D[3:0:-1]]
     expected = _expected_slice(_expected_slice(raw[0], 0, slice(None, None, -2)), 1, slice(3, 0, -1))
@@ -191,7 +210,7 @@ def test_getitem_multiple_negative_steps() -> None:
 
 
 def test_getitem_slice_with_rename() -> None:
-    B, L, H, L_pred = Axes("B", "L", "H", "L_pred")
+    B, L, H, L_pred = Axes("B L H L_pred")
     raw = torch.randn(8, 16, 4)
     x = bind(raw, B, L, H)
     shifted = x[L[:-1]:L_pred]
@@ -202,7 +221,7 @@ def test_getitem_slice_with_rename() -> None:
 
 
 def test_getitem_errors() -> None:
-    B, L, H, L_pred = Axes("B", "L", "H", "L_pred")
+    B, L, H, L_pred = Axes("B L H L_pred")
     x = bind(torch.randn(8, 16, 4), B, L, H)
     with pytest.raises(ValueError):
         x[L[0]:L_pred]

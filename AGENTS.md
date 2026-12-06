@@ -99,4 +99,4 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Development Progress
 > Record progress within the current phase, including completed work, work in progress, the current focus, and next steps.
-- Completed: Core library and test suites in `src/simpler_torch/` and `tests/` synchronized with `design/named-tensor-design.md` (`NamedTensor`, `bind`, `AxisPair` & `skip`, `on` vs `by` semantics, `via` module bridge, dynamic-shape negative-step slicing, and Python 3.12 static type annotations).
+- Completed: Core library and topic test suites in `src/simpler_torch/` and `tests/topics/` synchronized with `design/named-tensor-design.md` (`NamedTensor`, `bind`, `Axis` identifier validation, whitespace-separated `Axes("...")`, `AxisPair` & `skip`, `contract(..., over=...)`, `on` vs `by` semantics, `apply` `keepdim` rejection, `via` module bridge, dynamic-shape negative-step slicing, and Python 3.12 static type annotations).

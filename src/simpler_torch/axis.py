@@ -54,6 +54,8 @@ class Axis:
     name: str
 
     def __new__(cls, name: str) -> Axis:
+        if not name.isidentifier():
+            raise ValueError(f"axis name must be a valid Python identifier, got {name!r}")
         return _intern_axis(name)
 
     def __getitem__(self, index: int | slice) -> AxisIndex:
@@ -112,11 +114,14 @@ class Axes(Sequence[Axis]):
     _axes: tuple[Axis, ...]
 
     def __init__(self, *names: str) -> None:
-        if len(set(names)) != len(names):
-            raise ValueError(f"duplicate axis names in Axes{names}")
-        axes = tuple(Axis(name) for name in names)
+        parsed = [part for group in names for part in group.split()]
+        if not parsed:
+            raise ValueError("Axes requires at least one axis name")
+        if len(set(parsed)) != len(parsed):
+            raise ValueError(f"duplicate axis names in Axes({', '.join(repr(n) for n in names)})")
+        axes = tuple(Axis(name) for name in parsed)
         self._axes = axes
-        for name, axis in zip(names, axes):
+        for name, axis in zip(parsed, axes):
             setattr(self, name, axis)
 
     if TYPE_CHECKING:
@@ -136,4 +141,4 @@ class Axes(Sequence[Axis]):
         return iter(self._axes)
 
     def __repr__(self) -> str:
-        return f"Axes({', '.join(repr(a.name) for a in self._axes)})"
+        return f"Axes({' '.join(a.name for a in self._axes)!r})"

@@ -18,21 +18,21 @@ def named_attention(
     k_cache_raw: torch.Tensor,
     v_cache_raw: torch.Tensor,
 ) -> torch.Tensor:
-    B, L, S, H, D, E, In, Out = Axes("B", "L", "S", "H", "D", "E", "In", "Out")
+    B, L, S, H, D, E, In, Out = Axes("B L S H D E In Out")
     x = bind(x_raw, B, L, E)
     x_kv = x[L:S]
-    Q = contract(x, (w_q, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    K_new = contract(x_kv, (w_k, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    V_new = contract(x_kv, (w_v, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    Q = contract(x, (w_q, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    K_new = contract(x_kv, (w_k, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    V_new = contract(x_kv, (w_v, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
     K = cat((k_cache_raw, [B, H, S, D]), K_new, on=S)
     V = cat((v_cache_raw, [B, H, S, D]), V_new, on=S)
     n_total = K.shape[S]
     q_pos = bind(torch.arange(n_total - x.shape[L], n_total, device=x_raw.device), L)
     k_pos = bind(torch.arange(n_total, device=x_raw.device), S)
-    raw_scores = contract(Q, K, on=D) / math.sqrt(Q.shape[D])
+    raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D])
     scores = where(q_pos >= k_pos, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, on=S).merge(by=(H, D), to=E)
+    out = contract(attn, V, over=S).merge(by=(H, D), to=E)
     return out.tensor(B, L, E)
 
 
@@ -106,13 +106,13 @@ class NamedMLP(nn.Module):
         self.fc2 = nn.Linear(d_ff, d_model, dtype=torch.float64)
 
     def forward(self, x: NamedTensor) -> NamedTensor:
-        E, F_ax = Axes("E", "F")
+        E, F_ax = Axes("E F")
         return x + x.via(self.ln, by=E).via(self.fc1, by=E, to=F_ax).apply(F.gelu).via(self.fc2, by=F_ax, to=E)
 
 
 def test_via_module_forward_and_backward_matches_native() -> None:
     torch.manual_seed(1)
-    B, L, E = Axes("B", "L", "E")
+    B, L, E = Axes("B L E")
     mlp = NamedMLP(12, 24)
     x_named_in = torch.randn(3, 5, 12, dtype=torch.float64, requires_grad=True)
     x_native_in = x_named_in.detach().clone().requires_grad_(True)
@@ -130,17 +130,17 @@ def test_via_module_forward_and_backward_matches_native() -> None:
 
 
 def compiled_block(x_raw: torch.Tensor, w_raw: torch.Tensor, bias_raw: torch.Tensor) -> torch.Tensor:
-    Bc, Lc, Sc, Hc, Dc, Ec, Inc, Outc = Axes("Bc", "Lc", "Sc", "Hc", "Dc", "Ec", "Inc", "Outc")
+    Bc, Lc, Sc, Hc, Dc, Ec, Inc, Outc = Axes("Bc Lc Sc Hc Dc Ec Inc Outc")
     x = bind(x_raw, Bc, Lc, Ec)
-    q = contract(x, (w_raw, [Inc, Outc]), on=Ec & Inc)[Outc:Ec].split(on=Ec, to={Hc: 2, Dc: -1})
+    q = contract(x, (w_raw, [Inc, Outc]), over=Ec & Inc)[Outc:Ec].split(on=Ec, to={Hc: 2, Dc: -1})
     k = q[Lc[::-1]:Sc]
-    scores = contract(q, k, on=Dc) + bind(bias_raw, Lc, Sc)[Lc[:6], Sc[8:2:-1]]
+    scores = contract(q, k, over=Dc) + bind(bias_raw, Lc, Sc)[Lc[:6], Sc[8:2:-1]]
     q_pos = bind(torch.arange(6, device=x_raw.device), Lc)
     k_pos = bind(torch.arange(6, device=x_raw.device), Sc)
     masked = where(q_pos >= k_pos, scores, -math.inf)
     attn = masked.apply(F.softmax, on=Sc)
     v_alt = k[Sc:Lc]
-    out = contract(attn, v_alt, on={Hc, Sc & Lc})
+    out = contract(attn, v_alt, over={Hc, Sc & Lc})
     pooled = out.apply(torch.mean, on=out.axes - {Bc, Lc})
     return (out + pooled).tensor(Lc, Bc, Dc)
 
@@ -178,16 +178,16 @@ class DynamicNamedModel(nn.Module):
         self.fc = nn.Linear(8, 8)
 
     def forward(self, x_raw: torch.Tensor, scale_raw: torch.Tensor) -> torch.Tensor:
-        Bd, Ld, Sd, Hd, Dd, Ed = Axes("Bd", "Ld", "Sd", "Hd", "Dd", "Ed")
+        Bd, Ld, Sd, Hd, Dd, Ed = Axes("Bd Ld Sd Hd Dd Ed")
         x = bind(x_raw, Bd, Ld, Ed)
         h = x.via(self.ln, by=Ed).via(self.fc, by=Ed)
         q = h.split(on=Ed, to={Hd: 2, Dd: -1})
         k = q[Ld[::-1]:Sd]
         v = q
-        # 3-operand contraction combining shared axis, skip-padded AxisPair, and set `on=`
-        scores = contract(q, k, (scale_raw, [Hd]), on={Dd})
+        # 3-operand contraction combining shared axis, skip-padded AxisPair, and set `over=`
+        scores = contract(q, k, (scale_raw, [Hd]), over={Dd})
         probs = scores.apply(F.softmax, on=Sd)
-        mixed = contract(probs, v, (scale_raw, [Hd]), on={Hd, Sd & Ld & skip})
+        mixed = contract(probs, v, (scale_raw, [Hd]), over={Hd, Sd & Ld & skip})
         centered = mixed - mixed.apply(torch.mean, on=mixed.axes - {Bd})
         return centered.tensor(Bd, Ld, Dd)
 

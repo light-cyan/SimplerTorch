@@ -8,8 +8,7 @@ import torch.nn.functional as F
 from simpler_torch import Axes, AxisPair, NamedTensor, bind, cat, contract, skip, stack, unbind, where
 
 B, L, S, H, D, D_v, E, In, Out, T, L_a, L_b, S_all, S_top, K, C_in, C_out, H_sp, W_sp, F_ax = Axes(
-    "B", "L", "S", "H", "D", "D_v", "E", "In", "Out", "T",
-    "L_a", "L_b", "S_all", "S_top", "K", "C_in", "C_out", "H_sp", "W_sp", "F_ax",
+    "B L S H D D_v E In Out T L_a L_b S_all S_top K C_in C_out H_sp W_sp F_ax"
 )
 
 
@@ -19,7 +18,7 @@ def close(a: torch.Tensor, b: torch.Tensor) -> bool:
 
 def test_contract_shared_axis() -> None:
     q, k = torch.randn(2, 5, 3, 4), torch.randn(2, 3, 6, 4)
-    scores = contract(bind(q, B, L, H, D), bind(k, B, H, S, D), on=D)
+    scores = contract(bind(q, B, L, H, D), bind(k, B, H, S, D), over=D)
     assert scores.shape == {B: 2, L: 5, H: 3, S: 6}
     assert close(scores.tensor(B, L, H, S), torch.einsum("blhd,bhsd->blhs", q, k))
 
@@ -28,22 +27,22 @@ def test_contract_three_operands_sets_and_iterables() -> None:
     q, k, v = torch.randn(2, 5, 3, 4), torch.randn(2, 3, 6, 4), torch.randn(2, 3, 6, 7)
     qn, kn, vn = bind(q, B, L, H, D), bind(k, B, H, S, D), bind(v, B, H, S, D_v)
     expected = torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v)
-    for on_spec in ([D, S], (D, S), {D, S}, frozenset({S, D}), (qn.axes & kn.axes | kn.axes & vn.axes) - {B, H}):
-        out = contract(qn, kn, vn, on=on_spec)
+    for over_spec in ([D, S], (D, S), {D, S}, frozenset({S, D}), (qn.axes & kn.axes | kn.axes & vn.axes) - {B, H}):
+        out = contract(qn, kn, vn, over=over_spec)
         assert out.shape == {B: 2, L: 5, H: 3, D_v: 7}
         assert close(out.tensor(B, L, H, D_v), expected)
 
 
 def test_contract_paired_axes() -> None:
     x, w = torch.randn(2, 5, 8), torch.randn(8, 9)
-    proj = contract(bind(x, B, L, E), (w, [In, Out]), on=E & In)
+    proj = contract(bind(x, B, L, E), (w, [In, Out]), over=E & In)
     assert proj.shape == {B: 2, L: 5, Out: 9}
     assert close(proj.tensor(B, L, Out), x @ w)
 
 
 def test_contract_pair_keeps_query_axis() -> None:
     attn, v = torch.randn(2, 3, 4, 4), torch.randn(2, 4, 3, 6)
-    out = contract(bind(attn, B, H, L, S), bind(v, B, L, H, D), on=S & L)
+    out = contract(bind(attn, B, H, L, S), bind(v, B, L, H, D), over=S & L)
     assert out.axes == {B, H, L, D}
     assert close(out.tensor(B, H, L, D), torch.einsum("bhls,bshd->bhld", attn, v))
 
@@ -51,31 +50,31 @@ def test_contract_pair_keeps_query_axis() -> None:
 def test_contract_mixed_set_and_skip_padding() -> None:
     a, b, c = torch.randn(3, 4, 5), torch.randn(3, 5, 6), torch.randn(6, 7)
     expected = torch.einsum("hls,hsd,do->lo", a, b, c)
-    for on_spec in (
+    for over_spec in (
         [H, S & L & skip, skip & D & In],
         {H, S & L & skip, skip & D & In},
         frozenset({skip & D & In, H, S & L & skip}),
     ):
-        out = contract((a, [H, L, S]), (b, [H, L, D]), (c, [In, Out]), on=on_spec)
+        out = contract((a, [H, L, S]), (b, [H, L, D]), (c, [In, Out]), over=over_spec)
         assert out.axes == {L, Out}
         assert close(out.tensor(L, Out), expected)
 
 
-def test_contract_outer_and_elementwise() -> None:
+def test_contract_explicit_empty_over() -> None:
     a, b = torch.randn(5), torch.randn(6)
-    outer = contract(bind(a, L), bind(b, S))
+    outer = contract(bind(a, L), bind(b, S), over=())
     assert close(outer.tensor(L, S), torch.outer(a, b))
-    assert close(contract(bind(a, L), bind(b, S), on=set()).tensor(L, S), torch.outer(a, b))
+    assert close(contract(bind(a, L), bind(b, S), over=set()).tensor(L, S), torch.outer(a, b))
     c = torch.randn(5, 6)
-    prod = contract((c, [L, S]), (a, [L]))
+    prod = contract((c, [L, S]), (a, [L]), over=())
     assert close(prod.tensor(L, S), c * a[:, None])
 
 
 def test_contract_single_operand() -> None:
     a = torch.randn(3, 4)
-    assert close(contract((a, [L, D]), on=D).tensor(L), a.sum(1))
-    assert close(contract((a, [L, D]), on={L, D}).tensor(), a.sum())
-    assert torch.equal(contract((a, [L, D])).tensor(D, L), a.T)
+    assert close(contract((a, [L, D]), over=D).tensor(L), a.sum(1))
+    assert close(contract((a, [L, D]), over={L, D}).tensor(), a.sum())
+    assert torch.equal(contract((a, [L, D]), over=()).tensor(D, L), a.T)
 
 
 def test_contract_errors() -> None:
@@ -83,22 +82,22 @@ def test_contract_errors() -> None:
     b = bind(torch.randn(5, 4), L, D)
     c = bind(torch.randn(3, 6), L, S)
     with pytest.raises(ValueError):
-        contract()
+        contract(over=())
     with pytest.raises(ValueError, match=r"L.*3.*5|L.*5.*3"):
-        contract(a, b, on=D)
+        contract(a, b, over=D)
     with pytest.raises(ValueError, match=r"D.*operand 1.*6|S.*operand 1.*6"):
-        contract(a, c, on=D & S)
+        contract(a, c, over=D & S)
     with pytest.raises(ValueError):
-        contract(a, c, on=D)
+        contract(a, c, over=D)
     with pytest.raises(ValueError):
-        contract(a, a, on=AxisPair(D))
+        contract(a, a, over=AxisPair(D))
     with pytest.raises(ValueError):
-        contract(a, c, on=D & skip)
+        contract(a, c, over=D & skip)
     with pytest.raises(ValueError):
-        contract(a, a, on=[D & D, D])
-    for bad_on in ("D", [D, (D, S)], [D, skip], [D, "S"], [D, None]):
+        contract(a, a, over=[D & D, D])
+    for bad_over in ("D", [D, (D, S)], [D, skip], [D, "S"], [D, None]):
         with pytest.raises(TypeError):
-            contract(a, c, on=bad_on)  # type: ignore[arg-type]
+            contract(a, c, over=bad_over)  # type: ignore[arg-type]
 
 
 def test_cat_same_axis() -> None:
@@ -248,6 +247,12 @@ def test_apply_reduction_and_sets() -> None:
         x.apply(torch.sum, on=set())
     with pytest.raises(ValueError):
         x.apply(torch.sum, on=[B, B])
+    with pytest.raises(ValueError, match="keepdim"):
+        x.apply(torch.sum, on=S, keepdim=True)
+    with pytest.raises(ValueError, match="keepdim"):
+        x.apply(torch.sum, on=S, keepdim=False)
+    with pytest.raises(ValueError, match="keepdim"):
+        x.apply(torch.sum, keepdim=True)
 
 
 def test_via_nn_modules_and_edge_cases() -> None:
@@ -335,6 +340,10 @@ def test_arithmetic_alignment_and_broadcast() -> None:
     outer = x * bind(v, S)
     assert outer.shape == {B: 2, L: 3, S: 4}
     assert close(outer.tensor(B, L, S), a[:, :, None] * v)
+    q_vec, k_vec = torch.randn(5), torch.randn(6)
+    vec_outer = bind(q_vec, L) * bind(k_vec, S)
+    assert vec_outer.shape == {L: 5, S: 6}
+    assert close(vec_outer.tensor(L, S), torch.outer(q_vec, k_vec))
 
 
 def test_arithmetic_length_mismatch_message() -> None:

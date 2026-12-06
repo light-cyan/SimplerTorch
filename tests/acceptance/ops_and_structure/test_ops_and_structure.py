@@ -27,7 +27,7 @@ def _close(a: torch.Tensor, b: torch.Tensor) -> bool:
 def test_contract_shared_paired_sets_outer_and_single() -> None:
     """Requirement: contract supports shared axis, AxisPair (&/skip), unordered Iterable/sets, outer product, and single operand."""
     q, k, v = torch.randn(2, 5, 3, 4), torch.randn(2, 3, 6, 4), torch.randn(2, 3, 6, 7)
-    out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), on={D, S})
+    out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), over={D, S})
     assert out.shape == {B: 2, L: 5, H: 3, D_v: 7}
     assert _close(out.tensor(B, L, H, D_v), torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v))
 
@@ -35,10 +35,10 @@ def test_contract_shared_paired_sets_outer_and_single() -> None:
     a = torch.randn(2, 4)
     b = torch.randn(2, 4)
     c = torch.randn(2, 4, 4)
-    r1 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), on=[D, D & skip & S])
-    r2 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), on=[D & skip & S, D])
-    r3 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), on={D, D & skip & S})
-    r4 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), on=frozenset({D & skip & S, D}))
+    r1 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), over=[D, D & skip & S])
+    r2 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), over=[D & skip & S, D])
+    r3 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), over={D, D & skip & S})
+    r4 = contract((a, [B, D]), (b, [B, D]), (c, [B, D, S]), over=frozenset({D & skip & S, D}))
     assert r1.shape == r2.shape == r3.shape == r4.shape == {B: 2}
     assert _close(r1.tensor(B), r2.tensor(B))
     assert _close(r1.tensor(B), r3.tensor(B))
@@ -47,20 +47,20 @@ def test_contract_shared_paired_sets_outer_and_single() -> None:
 
     # Dot product to 0D scalar, 0D*1D scaling, 0-length contraction.
     u, w = torch.randn(4), torch.randn(4)
-    dot = contract((u, [D]), (w, [D]), on=D)
+    dot = contract((u, [D]), (w, [D]), over=D)
     assert dot.ndim == 0
     assert _close(dot.tensor(), (u * w).sum())
 
-    scaled = contract((torch.tensor(3.0), []), (u, [D]))
+    scaled = contract((torch.tensor(3.0), []), (u, [D]), over=())
     assert scaled.shape == {D: 4}
     assert _close(scaled.tensor(D), 3.0 * u)
 
-    z = contract((torch.randn(2, 0), [B, D]), (torch.randn(0, 3), [D, S]), on=D)
+    z = contract((torch.randn(2, 0), [B, D]), (torch.randn(0, 3), [D, S]), over=D)
     assert z.shape == {B: 2, S: 3}
     assert torch.equal(z.tensor(B, S), torch.zeros(2, 3))
 
     # Single-operand multi-axis reduction to 0D scalar.
-    s_all = contract((a, [B, D]), on={B, D})
+    s_all = contract((a, [B, D]), over={B, D})
     assert s_all.ndim == 0
     assert _close(s_all.tensor(), a.sum())
 
@@ -69,17 +69,17 @@ def test_contract_shared_paired_sets_outer_and_single() -> None:
     t1 = torch.randn(2, 4)
     t2 = torch.randn(2, 5)
     t3 = torch.randn(5, 6)
-    out4 = contract((t0, [B, H]), (t1, [B, D]), (t2, [B, S]), (t3, [L, E]), on=skip & skip & S & L)
+    out4 = contract((t0, [B, H]), (t1, [B, D]), (t2, [B, S]), (t3, [L, E]), over=skip & skip & S & L)
     assert out4.shape == {B: 2, H: 3, D: 4, E: 6}
     assert _close(out4.tensor(B, H, D, E), torch.einsum("bh,bd,bs,se->bhde", t0, t1, t2, t3))
 
-    gen_out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), on=(ax for ax in (D, S)))
+    gen_out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), over=(ax for ax in (D, S)))
     assert _close(gen_out.tensor(B, L, H, D_v), torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v))
 
-    axes_on_out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), on=Axes("Op_D", "Op_S"))
+    axes_on_out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), over=Axes("Op_D Op_S"))
     assert _close(axes_on_out.tensor(B, L, H, D_v), torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v))
 
-    outer_empty_set = contract((u, [D]), (w, [S]), on=frozenset())
+    outer_empty_set = contract((u, [D]), (w, [S]), over=frozenset())
     assert _close(outer_empty_set.tensor(D, S), torch.outer(u, w))
 
 
@@ -87,35 +87,35 @@ def test_contract_strict_length_and_structural_errors() -> None:
     """Requirement: Strict equality (including length 1 vs N), min(2, len(ops)) holders, AxisPair checks, and informative ValueError."""
     # Length 1 vs length 3 must fail strictly on both free and contracted axes.
     with pytest.raises(ValueError, match=r"Op_B.*1.*3|Op_B.*3.*1"):
-        contract((torch.randn(1, 4), [B, D]), (torch.randn(3, 4), [B, D]), on=D)
+        contract((torch.randn(1, 4), [B, D]), (torch.randn(3, 4), [B, D]), over=D)
     with pytest.raises(ValueError, match=r"Op_D.*1.*3|Op_D.*3.*1"):
-        contract((torch.randn(2, 1), [B, D]), (torch.randn(2, 3), [B, D]), on=D)
+        contract((torch.randn(2, 1), [B, D]), (torch.randn(2, 3), [B, D]), over=D)
 
     a = bind(torch.randn(2, 4), B, D)
     b = bind(torch.randn(2, 4), B, S)
     with pytest.raises(ValueError):
-        contract()
+        contract(over=())
     with pytest.raises(ValueError):
-        contract(a, b, on=D)
+        contract(a, b, over=D)
     with pytest.raises(ValueError):
-        contract(a, on=S)
+        contract(a, over=S)
     with pytest.raises(ValueError):
-        contract(a, on=AxisPair(D))
+        contract(a, over=AxisPair(D))
     with pytest.raises(ValueError):
-        contract(a, a, on=[D, D])
+        contract(a, a, over=[D, D])
     with pytest.raises(ValueError):
-        contract(a, a, on=[D & D, D & D])
+        contract(a, a, over=[D & D, D & D])
     with pytest.raises(ValueError):
-        contract(a, b, on=skip & skip)
+        contract(a, b, over=skip & skip)
 
 
-@pytest.mark.parametrize("bad_on", ["Op_D", [D, "Op_S"], [D, None], [D, skip], [D, (D, S)]])
-def test_contract_rejects_invalid_on_entries(bad_on: object) -> None:
-    """Requirement: Non-Axis/non-AxisPair entries in `on` must raise TypeError/ValueError, not be silently dropped."""
+@pytest.mark.parametrize("bad_over", ["Op_D", [D, "Op_S"], [D, None], [D, skip], [D, (D, S)]])
+def test_contract_rejects_invalid_on_entries(bad_over: object) -> None:
+    """Requirement: Non-Axis/non-AxisPair entries in `over` must raise TypeError/ValueError, not be silently dropped."""
     a = bind(torch.randn(2, 3), B, D)
     b = bind(torch.randn(3, 4), D, S)
     with pytest.raises((TypeError, ValueError)):
-        contract(a, b, on=bad_on)  # type: ignore[arg-type]
+        contract(a, b, over=bad_over)  # type: ignore[arg-type]
 
 
 # --- cat ---
@@ -291,15 +291,12 @@ def test_apply_valid_modes_including_sets() -> None:
     assert bind(torch.tensor(0.0)).apply(torch.exp).item() == pytest.approx(1.0)
     assert _close(x.apply(F.softmax, on=S).tensor(B, L, S), F.softmax(raw, dim=2))
     assert _close(x.apply(F.softmax, on=S, to=K).tensor(B, L, K), F.softmax(raw, dim=2))
-    assert _close(x.apply(torch.sum, on=S, keepdim=True).tensor(B, L, S), raw.sum(dim=2, keepdim=True))
     assert _close(x.apply(torch.sum, on=[B, L, S]).tensor(), raw.sum())
     assert _close(x.apply(torch.sum, on={B, S}).tensor(L), raw.sum(dim=(0, 2)))
     assert _close(x.apply(torch.mean, on=x.axes - {B}).tensor(B), raw.mean(dim=(1, 2)))
     assert _close(x.apply(torch.sum, on=(ax for ax in (B, S))).tensor(L), raw.sum(dim=(0, 2)))
-    assert _close(x.apply(torch.sum, on=Axes("Op_B", "Op_S")).tensor(L), raw.sum(dim=(0, 2)))
+    assert _close(x.apply(torch.sum, on=Axes("Op_B Op_S")).tensor(L), raw.sum(dim=(0, 2)))
     assert _close(x.apply(torch.sum, on=x.axes).tensor(), raw.sum())
-    assert _close(x.apply(torch.sum, on=S, to=K, keepdim=True).tensor(B, L, K), raw.sum(dim=2, keepdim=True))
-    assert _close(x.apply(torch.sum, on={B, S}, keepdim=True).tensor(B, L, S), raw.sum(dim=(0, 2), keepdim=True))
 
     vals, idxs = x.apply(torch.sort, on=S, to=S_top)
     ref = torch.sort(raw, dim=2)
@@ -307,6 +304,8 @@ def test_apply_valid_modes_including_sets() -> None:
     assert torch.equal(vals.tensor(B, L, S_top), ref.values)
     assert torch.equal(idxs.tensor(B, L, S_top), ref.indices)
 
+    with pytest.raises(ValueError):
+        x.apply(torch.sum, on=S, keepdim=True)
     with pytest.raises(ValueError):
         x.apply(torch.sum, on=S, to=K)
     with pytest.raises(ValueError):
@@ -319,11 +318,11 @@ def test_apply_rejects_to_when_on_is_none_or_iterable_and_empty_or_duplicate() -
     with pytest.raises(ValueError):
         x.apply(F.gelu, to=K)
     with pytest.raises(ValueError):
-        x.apply(torch.sum, on=[B, S], to=K, keepdim=True)
+        x.apply(torch.sum, on=[B, S], to=K)
     with pytest.raises(ValueError):
-        x.apply(torch.sum, on=[], keepdim=True)
+        x.apply(torch.sum, on=[])
     with pytest.raises(ValueError):
-        x.apply(torch.sum, on=set(), keepdim=True)
+        x.apply(torch.sum, on=set())
     with pytest.raises(ValueError):
         x.apply(torch.sum, on=[B, B])
 
