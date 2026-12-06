@@ -86,7 +86,7 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Module and Documentation Entry Points
 > List source module paths, key files, and documentation entry points.
-- Source: `src/simpler_torch/` (`__init__.py`, `axis.py`, `tensor.py`, `ops.py`)
+- Source: `src/simpler_torch/` (`__init__.py`, `axis.py`, `tensor.py`, `ops.py`, `py.typed`)
 - Tests: `tests/topics/` (`axes_and_getitem/`, `ops_and_algebra/`, `autograd_and_compile/`), `tests/acceptance/` (`axes_and_boundaries/`, `indexing/`, `ops_and_structure/`, `operators_and_broadcast/`, `integration_and_compile/`)
 - Design: `design/named-tensor-design.md`
 - Development: `development/architecture-overview.md`

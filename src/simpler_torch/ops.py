@@ -28,8 +28,17 @@ def contract(*operands: TensorLike, on: Axis | AxisPair | Iterable[Axis | AxisPa
         raise ValueError("contract requires at least one operand")
     ops = [as_named_tensor(x) for x in operands]
     items: list[Axis | AxisPair] = [on] if isinstance(on, (Axis, AxisPair)) else list(on)
-    pairs = sorted([item for item in items if isinstance(item, AxisPair)], key=lambda p: _pair_sort_key(ops, p))
-    shared = sorted([item for item in items if isinstance(item, Axis)], key=lambda a: _axis_sort_key(ops, a))
+    pairs: list[AxisPair] = []
+    shared: list[Axis] = []
+    for item in items:
+        if isinstance(item, AxisPair):
+            pairs.append(item)
+        elif isinstance(item, Axis):
+            shared.append(item)
+        else:
+            raise TypeError(f"contract on item must be Axis or AxisPair, got {item!r}")
+    pairs.sort(key=lambda p: _pair_sort_key(ops, p))
+    shared.sort(key=lambda a: _axis_sort_key(ops, a))
     groups: list[AxisPair | Axis] = [*pairs, *shared]
     remaining = [list(x._axes) for x in ops]
     ids: list[list[int | None]] = [[None] * len(x._axes) for x in ops]

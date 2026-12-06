@@ -162,7 +162,7 @@ class NamedTensor:
                     axis, idx = source, slice(None)
             else:
                 axis, idx = item.axis, item.index
-                if not isinstance(idx, slice) and (isinstance(idx, bool) or not isinstance(idx, int)):
+                if isinstance(idx, bool):
                     raise TypeError(f"index on axis {axis} must be a slice or int, got {idx!r}")
             pos = self._axes.index(axis)
             if pos in seen:

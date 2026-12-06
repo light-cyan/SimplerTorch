@@ -48,7 +48,7 @@ B, L, E = Axes("B", "L", "E")
 
 ### 出口定序导出：.tensor(*axes)
 `x.tensor(*axes) -> torch.Tensor`（同时支持传入单个有序序列 `Sequence[Axis]`，如 `x.tensor([B, L, E])`；0 维标量张量调用 `x.tensor()`）是将 `NamedTensor` 导出为原生 `torch.Tensor` 的定序出口：
-- 调用时校验目标维度序列为有序 `Sequence[Axis]` 且与 `x.axes` 构成严格一一对应（数量等于 `x.ndim` 且维度集合与 `x.axes` 完全一致，违反时抛出指明差异维度的 `ValueError`），将底层张量排列为指定维度顺序后返回。
+- 调用时校验目标维度序列与 `x.axes` 构成严格一一对应（数量等于 `x.ndim` 且维度集合与 `x.axes` 完全一致，违反时抛出指明差异维度的 `ValueError`），将底层张量排列为指定维度顺序后返回。
 - 对接模型最终输出返回值，或多输入、多状态等具备复杂位置约定的外部黑盒模块（如 `nn.LSTM`、第三方整块算子）时，通过 `x.tensor(*axes)` 显式声明物理顺序导出，并在需要继续参与具名运算时通过 `bind` 重新绑定为 `NamedTensor`。
 
 ```python

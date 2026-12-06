@@ -78,7 +78,7 @@ class AxisPair:
     _names: tuple[str | None, ...]
 
     def __new__(cls, *items: Axis | _Skip) -> AxisPair:
-        return _intern_pair(tuple(a.name if isinstance(a, Axis) else None for a in items))
+        return _intern_pair(tuple(None if a is skip else a.name for a in items))
 
     def __len__(self) -> int:
         return len(self.items)

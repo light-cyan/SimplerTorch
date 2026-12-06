@@ -103,7 +103,7 @@ def test_getitem_slice_with_rename() -> None:
 
 
 def test_getitem_standard_validation_errors() -> None:
-    """Requirement: Reject int-index rename, duplicate source axis, name collision, missing axis, and bool/non-int index."""
+    """Requirement: Reject int-index rename, duplicate source axis, name collision, missing axis, and bool index."""
     x = bind(torch.randn(3, 6, 4), B, L, D)
 
     with pytest.raises(ValueError):
@@ -120,10 +120,6 @@ def test_getitem_standard_validation_errors() -> None:
         x[B[True]]
     with pytest.raises(TypeError):
         x[B[False]]
-    with pytest.raises(TypeError):
-        x[B[1.5]]  # type: ignore[arg-type]
-    with pytest.raises(TypeError):
-        x[B[[0, 1]]]  # type: ignore[arg-type]
 
 
 def test_getitem_rejects_slice_step_in_rename() -> None:

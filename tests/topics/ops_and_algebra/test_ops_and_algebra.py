@@ -96,6 +96,9 @@ def test_contract_errors() -> None:
         contract(a, c, on=D & skip)
     with pytest.raises(ValueError):
         contract(a, a, on=[D & D, D])
+    for bad_on in ("D", [D, (D, S)], [D, skip], [D, "S"], [D, None]):
+        with pytest.raises(TypeError):
+            contract(a, c, on=bad_on)  # type: ignore[arg-type]
 
 
 def test_cat_same_axis() -> None:

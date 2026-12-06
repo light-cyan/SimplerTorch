@@ -5,7 +5,7 @@ Requirement reference: design/named-tensor-design.md
 - Section: 带轴张量与进出边界 (bind & NamedTensor construction, metadata, scalar interface, .tensor(*axes))
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import pytest
 import torch
@@ -70,7 +70,16 @@ def test_axis_pair_and_skip_interning() -> None:
 
     s_pair = skip & skip & S & L
     assert s_pair is (skip & (skip & S) & L)
+    assert s_pair is ((skip & skip) & (S & L))
+    assert s_pair is AxisPair(skip, skip, S, L)
     assert s_pair.items == (skip, skip, S, L)
+    assert len(s_pair) == 4
+    assert repr(skip) == "skip"
+    assert repr(p1) == "Acc_P_E & Acc_P_In"
+    assert repr(s_pair) == "skip & skip & Acc_P_S & Acc_P_L"
+    assert not isinstance(p1, Iterable)
+    assert (E & (In & S)) is (E & In & S)
+    assert (skip & skip).items == (skip, skip)
     assert frozenset({E, p1, s_pair}) == frozenset({Axis("Acc_P_E"), p2, skip & skip & S & L})
 
 
@@ -96,7 +105,10 @@ def test_axes_namespace_sequence_unpacking_and_uniqueness() -> None:
     assert b is ns.Acc_N2 is Axis("Acc_N2")
     assert c is ns.Acc_N3 is Axis("Acc_N3")
     assert len(ns) == 3
-    assert ns[0] is a and ns[1:] == (b, c)
+    assert ns[0] is a and ns[-1] is c and ns[1:] == (b, c)
+    assert b in ns and ns.index(b) == 1 and ns.count(a) == 1
+    assert list(reversed(ns)) == [c, b, a]
+    assert repr(ns) == "Axes('Acc_N1', 'Acc_N2', 'Acc_N3')"
     assert list(Axes()) == []
     assert list(Axes("Acc_Single")) == [Axis("Acc_Single")]
     with pytest.raises(ValueError):

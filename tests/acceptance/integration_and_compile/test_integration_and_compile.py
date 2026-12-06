@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, bind, cat, contract, stack, unbind, where
+from simpler_torch import Axes, NamedTensor, bind, cat, contract, stack, unbind, where
 
 
 def test_design_doc_comprehensive_example() -> None:
@@ -106,3 +106,41 @@ def test_autograd_and_compile_fullgraph_across_all_ops() -> None:
         assert torch.allclose(out_comp, out_eager, atol=1e-10)
         for g_c, g_e in zip(grads_comp, grads_eager):
             assert torch.allclose(g_c, g_e, atol=1e-10)
+
+
+class _DesignDocMLP(nn.Module):
+    def __init__(self, d_model: int, d_ff: int) -> None:
+        super().__init__()
+        self.ln = nn.LayerNorm(d_model, dtype=torch.float64)
+        self.fc1 = nn.Linear(d_model, d_ff, dtype=torch.float64)
+        self.fc2 = nn.Linear(d_ff, d_model, dtype=torch.float64)
+
+    def forward(self, x: NamedTensor) -> NamedTensor:
+        E, F_ax = Axes("Mlp_E", "Mlp_F")
+        return x + x.via(self.ln, by=E).via(self.fc1, by=E, to=F_ax).apply(F.gelu).via(self.fc2, by=F_ax, to=E)
+
+
+def test_design_doc_mlp_via_autograd_and_dynamic_compile() -> None:
+    """Requirement: Design doc MLP using via/apply preserves gradients and compiles fullgraph with dynamic shapes."""
+    torch._dynamo.reset()
+    torch.manual_seed(3)
+    B, L, E = Axes("Mlp_B", "Mlp_L", "Mlp_E")
+    mlp = _DesignDocMLP(8, 16)
+
+    def run_mlp(x_raw: torch.Tensor) -> torch.Tensor:
+        return mlp(bind(x_raw, B, L, E)).tensor(B, L, E)
+
+    compiled = torch.compile(run_mlp, fullgraph=True, dynamic=True, backend="aot_eager")
+    params = list(mlp.parameters())
+
+    for b_sz, l_sz in ((2, 4), (3, 7)):
+        x_in = torch.randn(b_sz, l_sz, 8, dtype=torch.float64, requires_grad=True)
+        out_native = x_in + mlp.fc2(F.gelu(mlp.fc1(mlp.ln(x_in))))
+        grads_native = torch.autograd.grad(out_native.square().sum(), [x_in, *params])
+
+        out_comp = compiled(x_in)
+        grads_comp = torch.autograd.grad(out_comp.square().sum(), [x_in, *params])
+
+        assert torch.allclose(out_comp, out_native, atol=1e-11)
+        for g_c, g_n in zip(grads_comp, grads_native):
+            assert torch.allclose(g_c, g_n, atol=1e-11)
