@@ -1,21 +1,29 @@
 # simpler-torch
 [English](README.md) | 简体中文
 
-基于 PyTorch 的具名维度张量库，支持 `autograd` 与 `torch.compile(..., fullgraph=True, dynamic=True)`（编译适用条件见 [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)）。在绑定处定义一次张量的轴，后续运算自动携带这些名称向下传递，让每条表达式直接写出参与当前计算的轴：
+基于 PyTorch 的具名维度张量库，支持 `autograd` 与 `torch.compile(..., fullgraph=True, dynamic=True)`（编译适用条件见 [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)）。在绑定处定义一次张量的轴，后续运算自动携带这些名称向下传递，让每条表达式直接写出参与当前计算的轴。以分组查询注意力（GQA）为例：
+
+$$
+\begin{aligned}
+Z_{b,h,g,l,s} &= \frac{1}{\sqrt{D}} \sum_d Q_{b,l,h,g,d}\,K_{b,s,h,d} + \beta_{l,s} \\
+A_{b,h,g,l,s} &= \operatorname{softmax}_s(Z_{b,h,g,l,s}) \\
+O_{b,h,g,l,d} &= \sum_s A_{b,h,g,l,s}\,V_{b,s,h,d}
+\end{aligned}
+$$
 
 ```python
-B, L, S, H, D = storch.Axes("B L S H D")
-q = storch.bind(q_raw, B, L, H, D)
-k = storch.bind(k_raw, B, S, H, D)
+B, L, S, H, G, D = storch.Axes("B L S H G D")
+q = storch.bind(q_raw, B, L, H, G, D)  # 5D：含查询分组轴 G
+k = storch.bind(k_raw, B, S, H, D)     # 4D：跨组共享键值头
 v = storch.bind(v_raw, B, S, H, D)
-bias = storch.bind(bias_raw, L, S)  # 逐样本偏置只需绑定为 (B, L, S)
+bias = storch.bind(bias_raw, L, S)     # 2D：逐样本偏置只需绑定为 (B, L, S)
 
 scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
 attn = scores.apply(F.softmax, on=S)
 out = storch.contract(attn, v, over=S)
 ```
 
-这三行与注意力公式一一对应：沿 `D` 求查询与键的内积、加上 `bias`、沿键位置 `S` 归一化，再沿 `S` 对值加权求和。无论 `bias` 是共享的 `(L, S)` 还是逐样本的 `(B, L, S)`，也无论 `q` 是否在分组查询注意力（GQA）中增加分组轴 `G`（`(B, L, H, G, D)` 对 `(B, S, H, D)`），这三行计算都可以原样复用。
+上述三行代码与公式一一对应：沿 `D` 求查询与键的内积并加上 `bias`，沿键位置 `S` 归一化，再沿 `S` 对值加权求和。5D 的 `q`、4D 的 `k`/`v` 与 2D 的 `bias` 按轴名自动对齐与广播；无论是将 `bias` 改为逐样本的 `(B, L, S)`，还是退回不含 `G` 的标准多头注意力（MHA），这三行计算都可以原样复用。
 
 
 ## 解决什么问题

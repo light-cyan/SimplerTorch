@@ -1,21 +1,29 @@
 # simpler-torch
 English | [简体中文](README.zh.md)
 
-A named-axis tensor library built on PyTorch, compatible with `autograd` and `torch.compile(..., fullgraph=True, dynamic=True)` (see [Compilation, Autograd, and Caveats](docs/en/compile-and-caveats.md)). Define each tensor's axes once at binding; downstream operations carry those names forward, so every expression refers directly to the axes involved in its calculation:
+A named-axis tensor library built on PyTorch, compatible with `autograd` and `torch.compile(..., fullgraph=True, dynamic=True)` (see [Compilation, Autograd, and Caveats](docs/en/compile-and-caveats.md)). Define each tensor's axes once at binding; downstream operations carry those names forward, so every expression refers directly to the axes involved in its calculation. Taking Grouped-Query Attention (GQA) as an example:
+
+$$
+\begin{aligned}
+Z_{b,h,g,l,s} &= \frac{1}{\sqrt{D}} \sum_d Q_{b,l,h,g,d}\,K_{b,s,h,d} + \beta_{l,s} \\
+A_{b,h,g,l,s} &= \operatorname{softmax}_s(Z_{b,h,g,l,s}) \\
+O_{b,h,g,l,d} &= \sum_s A_{b,h,g,l,s}\,V_{b,s,h,d}
+\end{aligned}
+$$
 
 ```python
-B, L, S, H, D = storch.Axes("B L S H D")
-q = storch.bind(q_raw, B, L, H, D)
-k = storch.bind(k_raw, B, S, H, D)
+B, L, S, H, G, D = storch.Axes("B L S H G D")
+q = storch.bind(q_raw, B, L, H, G, D)  # 5D: includes query group axis G
+k = storch.bind(k_raw, B, S, H, D)     # 4D: KV heads shared across groups
 v = storch.bind(v_raw, B, S, H, D)
-bias = storch.bind(bias_raw, L, S)  # or (B, L, S) for a per-example bias
+bias = storch.bind(bias_raw, L, S)     # 2D: bind as (B, L, S) for per-example bias
 
 scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
 attn = scores.apply(F.softmax, on=S)
 out = storch.contract(attn, v, over=S)
 ```
 
-These three lines follow the attention equations directly: take the query-key dot product over `D`, add `bias`, normalize over key positions `S`, and sum the weighted values over `S`. Whether `bias` is shared `(L, S)` or per-example `(B, L, S)`, and whether `q` adds a query group axis `G` in Grouped-Query Attention (`(B, L, H, G, D)` against `(B, S, H, D)`), these three lines stay identical.
+These three lines map one-to-one to the equations above: take the query-key dot product over `D` and add `bias`, normalize over key positions `S`, and sum the weighted values over `S`. The 5D `q`, 4D `k`/`v`, and 2D `bias` align and broadcast automatically by axis name; whether `bias` becomes per-example `(B, L, S)` or `q` drops `G` for standard multi-head attention (MHA), these three lines stay identical.
 
 
 ## What It Solves
