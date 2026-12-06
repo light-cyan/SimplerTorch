@@ -68,7 +68,7 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Project Overview
 > Describe the project's purpose, scope, and main areas of work.
-`simpler-torch` (`simpler_torch`) is a named-axis tensor library built on PyTorch. It models tensor dimensions internally as sets and key-value mappings of interned `Axis` objects, confining positional axis ordering to the `TensorWithAxes(tensor, axes)` entry and `.tensor(*axes)` exit boundaries while remaining compatible with `autograd` and `torch.compile(fullgraph=True)`.
+`simpler-torch` (`simpler_torch`) is a named-axis tensor library built on PyTorch with strict Python 3.12 static type annotations. It models tensor dimensions internally as sets and key-value mappings of interned `Axis` objects, confining positional axis ordering to the `bind(tensor, *axes)` / `NamedTensor(tensor, *axes)` entry, `.via(...)` trailing-dimension module bridge, and `.tensor(*axes)` exit boundaries while remaining compatible with `autograd` and `torch.compile(fullgraph=True)` (including `dynamic=True`).
 
 ### Development Environment
 > List the development platform, language, toolchain versions, and environment configuration required to build and run the project.
@@ -79,10 +79,10 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Architecture and Modules
 > Describe the system's overall structure, principal components, their responsibilities and relationships, and key boundaries and contracts.
-- `axis.py`: Interned `Axis` instances (`_intern_axis`), `AxisIndex` subscript descriptors, and `Axes` namespaces.
-- `tensor.py`: `TensorWithAxes` wrapper (`_tensor`, `_axes`, `.axes`, `.shape`, `.tensor(*axes)`), `as_tensor_with_axes`, per-axis `__getitem__`, `merge`, `split`, `unbind`, `apply`, and aligned broadcasting operators.
+- `axis.py`: Interned `Axis` (`_intern_axis`) and `AxisPair` (`_intern_pair`) descriptors, `skip` placeholder (`&` chaining), `AxisIndex` subscript descriptors, and `Axes` (`Sequence[Axis]`) namespaces.
+- `tensor.py`: `NamedTensor` wrapper (`_tensor`, `_axes`, `.axes`, `.shape`, `.tensor(*axes)`), `bind`, `as_named_tensor`, per-axis `__getitem__`, `merge(by, to)`, `split(on, to)`, `unbind(on)`, `apply(..., on, to)`, `via(..., by, to)`, and aligned broadcasting operators.
 - `ops.py`: Multi-tensor operations `contract`, `cat`, `stack`, `unbind`, and `where`.
-- `__init__.py`: Public API exports (`Axis`, `Axes`, `AxisIndex`, `TensorWithAxes`, `contract`, `cat`, `stack`, `unbind`, `where`).
+- `__init__.py`: Public API exports (`Axis`, `Axes`, `AxisIndex`, `AxisPair`, `skip`, `NamedTensor`, `bind`, `contract`, `cat`, `stack`, `unbind`, `where`).
 
 ### Module and Documentation Entry Points
 > List source module paths, key files, and documentation entry points.
@@ -99,4 +99,4 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Development Progress
 > Record progress within the current phase, including completed work, work in progress, the current focus, and next steps.
-- Completed: First version implemented according to `design/named-tensor-design.md`, with initial test suites in `tests/`.
+- Completed: Core library and test suites in `src/simpler_torch/` and `tests/` synchronized with `design/named-tensor-design.md` (`NamedTensor`, `bind`, `AxisPair` & `skip`, `on` vs `by` semantics, `via` module bridge, dynamic-shape negative-step slicing, and Python 3.12 static type annotations).

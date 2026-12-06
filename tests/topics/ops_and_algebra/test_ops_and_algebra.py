@@ -2,110 +2,127 @@ import math
 
 import pytest
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, TensorWithAxes, cat, contract, stack, unbind, where
+from simpler_torch import Axes, AxisPair, NamedTensor, bind, cat, contract, skip, stack, unbind, where
 
-B, L, S, H, D, D_v, E, In, Out, T, L_a, L_b, S_all, S_top, K = Axes(
-    "B", "L", "S", "H", "D", "D_v", "E", "In", "Out", "T", "L_a", "L_b", "S_all", "S_top", "K"
+B, L, S, H, D, D_v, E, In, Out, T, L_a, L_b, S_all, S_top, K, C_in, C_out, H_sp, W_sp, F_ax = Axes(
+    "B", "L", "S", "H", "D", "D_v", "E", "In", "Out", "T",
+    "L_a", "L_b", "S_all", "S_top", "K", "C_in", "C_out", "H_sp", "W_sp", "F_ax",
 )
 
 
-def close(a, b):
+def close(a: torch.Tensor, b: torch.Tensor) -> bool:
     return torch.allclose(a, b, atol=1e-5, rtol=1e-5)
 
 
-def test_contract_shared_axis():
+def test_contract_shared_axis() -> None:
     q, k = torch.randn(2, 5, 3, 4), torch.randn(2, 3, 6, 4)
-    scores = contract(TensorWithAxes(q, [B, L, H, D]), TensorWithAxes(k, [B, H, S, D]), on=D)
+    scores = contract(bind(q, B, L, H, D), bind(k, B, H, S, D), on=D)
     assert scores.shape == {B: 2, L: 5, H: 3, S: 6}
     assert close(scores.tensor(B, L, H, S), torch.einsum("blhd,bhsd->blhs", q, k))
 
 
-def test_contract_three_operands_list():
+def test_contract_three_operands_sets_and_iterables() -> None:
     q, k, v = torch.randn(2, 5, 3, 4), torch.randn(2, 3, 6, 4), torch.randn(2, 3, 6, 7)
-    out = contract((q, [B, L, H, D]), (k, [B, H, S, D]), (v, [B, H, S, D_v]), on=[D, S])
-    assert out.shape == {B: 2, L: 5, H: 3, D_v: 7}
-    assert close(out.tensor(B, L, H, D_v), torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v))
+    qn, kn, vn = bind(q, B, L, H, D), bind(k, B, H, S, D), bind(v, B, H, S, D_v)
+    expected = torch.einsum("blhd,bhsd,bhsv->blhv", q, k, v)
+    for on_spec in ([D, S], (D, S), {D, S}, frozenset({S, D}), (qn.axes & kn.axes | kn.axes & vn.axes) - {B, H}):
+        out = contract(qn, kn, vn, on=on_spec)
+        assert out.shape == {B: 2, L: 5, H: 3, D_v: 7}
+        assert close(out.tensor(B, L, H, D_v), expected)
 
 
-def test_contract_paired_axes():
+def test_contract_paired_axes() -> None:
     x, w = torch.randn(2, 5, 8), torch.randn(8, 9)
-    proj = contract(TensorWithAxes(x, [B, L, E]), (w, [In, Out]), on=(E, In))
+    proj = contract(bind(x, B, L, E), (w, [In, Out]), on=E & In)
     assert proj.shape == {B: 2, L: 5, Out: 9}
     assert close(proj.tensor(B, L, Out), x @ w)
 
 
-def test_contract_pair_keeps_query_axis():
+def test_contract_pair_keeps_query_axis() -> None:
     attn, v = torch.randn(2, 3, 4, 4), torch.randn(2, 4, 3, 6)
-    out = contract(TensorWithAxes(attn, [B, H, L, S]), TensorWithAxes(v, [B, L, H, D]), on=(S, L))
+    out = contract(bind(attn, B, H, L, S), bind(v, B, L, H, D), on=S & L)
     assert out.axes == {B, H, L, D}
     assert close(out.tensor(B, H, L, D), torch.einsum("bhls,bshd->bhld", attn, v))
 
 
-def test_contract_mixed_list_and_none_padding():
+def test_contract_mixed_set_and_skip_padding() -> None:
     a, b, c = torch.randn(3, 4, 5), torch.randn(3, 5, 6), torch.randn(6, 7)
-    out = contract((a, [H, L, S]), (b, [H, L, D]), (c, [In, Out]), on=[H, (S, L, None), (None, D, In)])
-    assert out.axes == {L, Out}
-    assert close(out.tensor(L, Out), torch.einsum("hls,hsd,do->lo", a, b, c))
+    expected = torch.einsum("hls,hsd,do->lo", a, b, c)
+    for on_spec in (
+        [H, S & L & skip, skip & D & In],
+        {H, S & L & skip, skip & D & In},
+        frozenset({skip & D & In, H, S & L & skip}),
+    ):
+        out = contract((a, [H, L, S]), (b, [H, L, D]), (c, [In, Out]), on=on_spec)
+        assert out.axes == {L, Out}
+        assert close(out.tensor(L, Out), expected)
 
 
-def test_contract_outer_and_elementwise():
+def test_contract_outer_and_elementwise() -> None:
     a, b = torch.randn(5), torch.randn(6)
-    outer = contract(TensorWithAxes(a, [L]), TensorWithAxes(b, [S]))
+    outer = contract(bind(a, L), bind(b, S))
     assert close(outer.tensor(L, S), torch.outer(a, b))
+    assert close(contract(bind(a, L), bind(b, S), on=set()).tensor(L, S), torch.outer(a, b))
     c = torch.randn(5, 6)
     prod = contract((c, [L, S]), (a, [L]))
     assert close(prod.tensor(L, S), c * a[:, None])
 
 
-def test_contract_single_operand():
+def test_contract_single_operand() -> None:
     a = torch.randn(3, 4)
     assert close(contract((a, [L, D]), on=D).tensor(L), a.sum(1))
+    assert close(contract((a, [L, D]), on={L, D}).tensor(), a.sum())
     assert torch.equal(contract((a, [L, D])).tensor(D, L), a.T)
 
 
-def test_contract_errors():
-    a = TensorWithAxes(torch.randn(3, 4), [L, D])
-    b = TensorWithAxes(torch.randn(5, 4), [L, D])
-    c = TensorWithAxes(torch.randn(3, 6), [L, S])
+def test_contract_errors() -> None:
+    a = bind(torch.randn(3, 4), L, D)
+    b = bind(torch.randn(5, 4), L, D)
+    c = bind(torch.randn(3, 6), L, S)
     with pytest.raises(ValueError):
         contract()
     with pytest.raises(ValueError, match=r"L.*3.*5|L.*5.*3"):
         contract(a, b, on=D)
     with pytest.raises(ValueError, match=r"D.*operand 1.*6|S.*operand 1.*6"):
-        contract(a, c, on=(D, S))
+        contract(a, c, on=D & S)
     with pytest.raises(ValueError):
         contract(a, c, on=D)
     with pytest.raises(ValueError):
-        contract(a, a, on=(D,))
+        contract(a, a, on=AxisPair(D))
     with pytest.raises(ValueError):
-        contract(a, c, on=(D, None))
+        contract(a, c, on=D & skip)
     with pytest.raises(ValueError):
-        contract(a, a, on=[(D, D), D])
+        contract(a, a, on=[D & D, D])
 
 
-def test_cat_same_axis():
+def test_cat_same_axis() -> None:
     k_cache, k_new = torch.randn(2, 3, 10, 4), torch.randn(2, 4, 3, 6)
-    out = cat((k_cache, [B, H, S, D]), TensorWithAxes(k_new, [B, D, H, S]), on=S)
+    out = cat((k_cache, [B, H, S, D]), bind(k_new, B, D, H, S), on=S)
     assert out.shape == {B: 2, H: 3, S: 16, D: 4}
     assert torch.equal(out.tensor(B, H, S, D), torch.cat([k_cache, k_new.permute(0, 2, 3, 1)], dim=2))
     renamed = cat((k_cache, [B, H, S, D]), (k_new, [B, D, H, S]), on=S, to=S_all)
     assert renamed.shape == {B: 2, H: 3, S_all: 16, D: 4}
 
 
-def test_cat_paired_axes_and_single_operand():
+def test_cat_paired_axes_and_single_operand() -> None:
     a, b = torch.randn(2, 3), torch.randn(4, 2)
-    out = cat((a, [B, L_a]), (b, [L_b, B]), on=(L_a, L_b), to=L)
+    out = cat((a, [B, L_a]), (b, [L_b, B]), on=L_a & L_b, to=L)
     assert out.shape == {B: 2, L: 7}
     assert torch.equal(out.tensor(B, L), torch.cat([a, b.T], dim=1))
     with pytest.raises(ValueError):
-        cat((a, [B, L_a]), (b, [L_b, B]), on=(L_a, L_b))
+        cat((a, [B, L_a]), (b, [L_b, B]), on=L_a & L_b)  # type: ignore[call-overload]
+    with pytest.raises(ValueError):
+        cat((a, [B, L_a]), (b, [L_b, B]), on=L_a & skip, to=L)
+    with pytest.raises(ValueError):
+        cat((a, [B, L_a]), (b, [L_b, B]), on=L_a & L_b & L, to=L)
     assert cat((a, [B, L_a]), on=L_a).shape == {B: 2, L_a: 3}
     assert cat((a, [B, L_a]), on=L_a, to=L).shape == {B: 2, L: 3}
 
 
-def test_cat_errors():
+def test_cat_errors() -> None:
     with pytest.raises(ValueError):
         cat(on=S)
     with pytest.raises(ValueError, match="B"):
@@ -114,7 +131,7 @@ def test_cat_errors():
         cat((torch.randn(2, 3), [B, S]), (torch.randn(2, 3), [H, S]), on=S)
 
 
-def test_stack():
+def test_stack() -> None:
     a, b = torch.randn(2, 3), torch.randn(3, 2)
     out = stack((a, [B, L]), (b, [L, B]), to=T)
     assert out.shape == {T: 2, B: 2, L: 3}
@@ -125,9 +142,9 @@ def test_stack():
         stack((a, [B, L]), (torch.randn(2, 4), [B, L]), to=T)
 
 
-def test_unbind():
+def test_unbind() -> None:
     raw = torch.randn(3, 4, 5)
-    x = TensorWithAxes(raw, [B, L, D])
+    x = bind(raw, B, L, D)
     parts = unbind(x, L)
     assert len(parts) == 4
     assert all(p.shape == {B: 3, D: 5} for p in parts)
@@ -136,26 +153,27 @@ def test_unbind():
     assert torch.equal(unbind((raw, [B, L, D]), B)[0].tensor(L, D), raw[0])
 
 
-def test_merge():
+def test_merge() -> None:
     raw = torch.randn(2, 4, 3, 5)
-    x = TensorWithAxes(raw, [B, H, L, D])
-    out = x.merge(on=[H, D], to=E)
+    x = bind(raw, B, H, L, D)
+    out = x.merge(by=[H, D], to=E)
     assert out.shape == {B: 2, E: 20, L: 3}
     assert torch.equal(out.tensor(B, L, E), raw.permute(0, 2, 1, 3).reshape(2, 3, 20))
-    rev = x.merge(on=(D, H), to=E)
+    rev = x.merge(by=(D, H), to=E)
     assert torch.equal(rev.tensor(B, L, E), raw.permute(0, 2, 3, 1).reshape(2, 3, 20))
-    assert torch.equal(x.merge(on=[L], to=S).tensor(B, H, S, D), raw)
+    assert torch.equal(x.merge(by=L, to=S).tensor(B, H, S, D), raw)
+    assert torch.equal(x.merge(by=[L], to=S).tensor(B, H, S, D), raw)
     with pytest.raises(ValueError):
-        x.merge(on=[], to=E)
-    with pytest.raises(TypeError):
-        x.merge(on={H, D}, to=E)
-    empty = TensorWithAxes(torch.randn(2, 0, 3), [B, H, D]).merge(on=[H, D], to=E)
+        x.merge(by=[], to=E)
+    with pytest.raises(ValueError):
+        x.merge(by=[H, H], to=E)
+    empty = bind(torch.randn(2, 0, 3), B, H, D).merge(by=[H, D], to=E)
     assert empty.shape == {B: 2, E: 0}
 
 
-def test_split():
+def test_split() -> None:
     raw = torch.randn(2, 3, 20)
-    x = TensorWithAxes(raw, [B, L, E])
+    x = bind(raw, B, L, E)
     out = x.split(on=E, to={H: 4, D: -1})
     assert out.shape == {B: 2, L: 3, H: 4, D: 5}
     assert torch.equal(out.tensor(B, L, H, D), raw.reshape(2, 3, 4, 5))
@@ -165,15 +183,15 @@ def test_split():
         x.split(on=E, to={})
 
 
-def test_where():
-    q_pos = TensorWithAxes(torch.arange(3), [L])
-    k_pos = TensorWithAxes(torch.arange(4), [S])
+def test_where() -> None:
+    q_pos = bind(torch.arange(3), L)
+    k_pos = bind(torch.arange(4), S)
     scores = torch.randn(2, 3, 4)
     out = where(q_pos >= k_pos, (scores, [B, L, S]), -math.inf)
     mask = torch.arange(3)[:, None] >= torch.arange(4)[None, :]
     assert out.shape == {B: 2, L: 3, S: 4}
     assert torch.equal(out.tensor(B, L, S), torch.where(mask, scores, -math.inf))
-    both = where(((mask, [L, S])), 1.0, 0.0)
+    both = where((mask, [L, S]), 1.0, 0.0)
     assert torch.equal(both.tensor(L, S), mask.float())
     other = torch.randn(4)
     mixed = where(q_pos >= k_pos, (scores, [B, L, S]), (other, [S]))
@@ -182,18 +200,18 @@ def test_where():
         where(q_pos >= k_pos, (torch.randn(5), [S]), 0.0)
 
 
-def test_apply_elementwise():
+def test_apply_elementwise() -> None:
     raw = torch.randn(2, 3)
-    x = TensorWithAxes(raw, [B, L])
+    x = bind(raw, B, L)
     assert torch.equal(x.apply(F.gelu).tensor(B, L), F.gelu(raw))
     assert torch.equal(x.apply(F.dropout, p=0.5, training=False).tensor(B, L), raw)
     with pytest.raises(ValueError):
         x.apply(torch.flatten)
 
 
-def test_apply_on_axis():
+def test_apply_on_axis() -> None:
     raw = torch.randn(2, 3, 6)
-    x = TensorWithAxes(raw, [B, L, S])
+    x = bind(raw, B, L, S)
     assert close(x.apply(F.softmax, on=S).tensor(B, L, S), F.softmax(raw, dim=2))
     assert close(x.apply(torch.cumsum, on=L).tensor(B, L, S), torch.cumsum(raw, dim=1))
     vals, idxs = x.apply(torch.topk, 2, on=S)
@@ -208,11 +226,14 @@ def test_apply_on_axis():
     assert renamed.shape == {B: 2, L: 3, K: 6}
 
 
-def test_apply_reduction():
+def test_apply_reduction_and_sets() -> None:
     raw = torch.randn(2, 3, 6)
-    x = TensorWithAxes(raw, [B, L, S])
+    x = bind(raw, B, L, S)
     assert close(x.apply(torch.sum, on=S).tensor(B, L), raw.sum(2))
     assert close(x.apply(torch.mean, on=[B, S]).tensor(L), raw.mean((0, 2)))
+    assert close(x.apply(torch.mean, on={S, B}).tensor(L), raw.mean((0, 2)))
+    assert close(x.apply(torch.mean, on=x.axes - {B}).tensor(B), raw.mean((1, 2)))
+    assert close(x.apply(torch.sum, on=frozenset({B, L, S})).tensor(), raw.sum())
     s_max, s_arg = x.apply(torch.max, on=S)
     assert torch.equal(s_max.tensor(B, L), raw.max(2).values)
     assert torch.equal(s_arg.tensor(B, L), raw.max(2).indices)
@@ -220,62 +241,127 @@ def test_apply_reduction():
     assert torch.equal(centered.tensor(B, L, S), raw - raw.max(2, keepdim=True).values)
     with pytest.raises(ValueError):
         x.apply(lambda t, dim: t.sum(dim).flatten(), on=S)
+    with pytest.raises(ValueError):
+        x.apply(torch.sum, on=set())
+    with pytest.raises(ValueError):
+        x.apply(torch.sum, on=[B, B])
 
 
-def test_arithmetic_with_scalars():
+def test_via_nn_modules_and_edge_cases() -> None:
+    torch.manual_seed(0)
+    # 1. nn.Embedding: by=(), to=E
+    embed = nn.Embedding(32, 12)
+    tokens_raw = torch.randint(0, 32, (2, 5))
+    emb = bind(tokens_raw, B, L).via(embed, to=E)
+    assert emb.shape == {B: 2, L: 5, E: 12}
+    assert close(emb.tensor(B, L, E), embed(tokens_raw))
+
+    # 2. nn.Linear & nn.LayerNorm on non-trailing physical axis
+    fc = nn.Linear(12, 20)
+    ln = nn.LayerNorm(20)
+    emb_perm = bind(emb.tensor(E, B, L), E, B, L)
+    projected = emb_perm.via(fc, by=E, to=F_ax).via(ln, by=F_ax)
+    assert projected.shape == {B: 2, L: 5, F_ax: 20}
+    assert close(projected.tensor(B, L, F_ax), ln(fc(emb.tensor(B, L, E))))
+
+    # 3. nn.Conv2d with multiple free batch dims (B, T) and channels-last input layout
+    conv = nn.Conv2d(3, 6, kernel_size=3, padding=1)
+    video_raw = torch.randn(2, 4, 8, 10, 3)  # (B, T, H_sp, W_sp, C_in)
+    video = bind(video_raw, B, T, H_sp, W_sp, C_in)
+    feat = video.via(conv, by=(C_in, H_sp, W_sp), to=(C_out, H_sp, W_sp))
+    assert feat.shape == {B: 2, T: 4, C_out: 6, H_sp: 8, W_sp: 10}
+    expected_conv = conv(video_raw.permute(0, 1, 4, 2, 3).reshape(8, 3, 8, 10)).reshape(2, 4, 6, 8, 10)
+    assert close(feat.tensor(B, T, C_out, H_sp, W_sp), expected_conv)
+
+    # 4. nn.GroupNorm with 0 free dims (unbatched) and multi-free dims
+    gn = nn.GroupNorm(2, 6)
+    normed = feat.via(gn, by=(C_out, H_sp, W_sp))
+    assert normed.shape == {B: 2, T: 4, C_out: 6, H_sp: 8, W_sp: 10}
+    expected_gn = gn(expected_conv.reshape(8, 6, 8, 10)).reshape(2, 4, 6, 8, 10)
+    assert close(normed.tensor(B, T, C_out, H_sp, W_sp), expected_gn)
+
+    single_img = bind(torch.randn(6, 8, 10), C_out, H_sp, W_sp)
+    single_gn = single_img.via(gn, by=(C_out, H_sp, W_sp))
+    assert single_gn.shape == {C_out: 6, H_sp: 8, W_sp: 10}
+    assert close(single_gn.tensor(C_out, H_sp, W_sp), gn(single_img.tensor(C_out, H_sp, W_sp).unsqueeze(0)).squeeze(0))
+
+    # 5. 0-length batch dimension, to=() reduction, and tuple output
+    empty_batch = bind(torch.randn(0, 5, 12), B, L, E).via(fc, by=E, to=F_ax)
+    assert empty_batch.shape == {B: 0, L: 5, F_ax: 20}
+
+    reduced = projected.via(lambda t: t.sum(dim=-1), by=F_ax, to=())
+    assert reduced.shape == {B: 2, L: 5}
+    assert close(reduced.tensor(B, L), projected.tensor(B, L, F_ax).sum(dim=-1))
+
+    v_out, i_out = projected.via(lambda t: torch.topk(t, 4, dim=-1), by=F_ax, to=S_top)
+    assert v_out.shape == i_out.shape == {B: 2, L: 5, S_top: 4}
+
+    # 6. Validation errors
+    with pytest.raises(ValueError):
+        projected.via(ln, by=(F_ax, F_ax))
+    with pytest.raises(ValueError):
+        projected.via(lambda t: t[:1], by=F_ax)
+    with pytest.raises(ValueError):
+        projected.via(ln, by=F_ax, to=(F_ax, E))
+    with pytest.raises(ValueError):
+        projected.via(fc, by=E)
+
+
+def test_arithmetic_with_scalars() -> None:
     raw = torch.rand(2, 3) + 1.0
-    x = TensorWithAxes(raw, [B, L])
+    x = bind(raw, B, L)
     cases = [
         (x + 2, raw + 2), (2 + x, 2 + raw), (x - 1.5, raw - 1.5), (1.0 - x, 1.0 - raw),
         (x * 0.5, raw * 0.5), (3 * x, 3 * raw), (x / 2, raw / 2), (2 / x, 2 / raw),
         (x // 0.3, raw // 0.3), (5 // x, 5 // raw), (x % 0.7, raw % 0.7), (5 % x, 5 % raw),
-        (x ** 2, raw ** 2), (2 ** x, 2 ** raw), (-x, -raw), (+x, raw), (abs(-x), raw),
+        (x**2, raw**2), (2**x, 2**raw), (-x, -raw), (+x, raw), (abs(-x), raw),
     ]
     for out, expected in cases:
         assert out.axes == {B, L}
         assert close(out.tensor(B, L), expected)
 
 
-def test_arithmetic_alignment_and_broadcast():
+def test_arithmetic_alignment_and_broadcast() -> None:
     a, b = torch.rand(2, 3) + 1.0, torch.rand(3, 2) + 1.0
-    x, y = TensorWithAxes(a, [B, L]), TensorWithAxes(b, [L, B])
+    x, y = bind(a, B, L), bind(b, L, B)
     for op in ["__add__", "__sub__", "__mul__", "__truediv__", "__floordiv__", "__mod__", "__pow__"]:
         assert close(getattr(x, op)(y).tensor(B, L), getattr(a, op)(b.T))
     assert close((x - (b, [L, B])).tensor(B, L), a - b.T)
     assert close(((b, [L, B]) - x).tensor(B, L), b.T - a)
     v = torch.randn(4)
-    outer = x * TensorWithAxes(v, [S])
+    outer = x * bind(v, S)
     assert outer.shape == {B: 2, L: 3, S: 4}
     assert close(outer.tensor(B, L, S), a[:, :, None] * v)
 
 
-def test_arithmetic_length_mismatch_message():
-    x = TensorWithAxes(torch.randn(2, 3), [B, L])
-    y = TensorWithAxes(torch.randn(2, 4), [B, L])
+def test_arithmetic_length_mismatch_message() -> None:
+    x = bind(torch.randn(2, 3), B, L)
+    y = bind(torch.randn(2, 4), B, L)
     with pytest.raises(ValueError, match=r"L.*3.*4"):
-        x + y
+        _ = x + y
 
 
-def test_comparisons():
+def test_comparisons() -> None:
     a, b = torch.randn(2, 3), torch.randn(3)
-    x, y = TensorWithAxes(a, [B, L]), TensorWithAxes(b, [L])
+    x, y = bind(a, B, L), bind(b, L)
     for op in ["__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"]:
         out = getattr(x, op)(y)
+        assert isinstance(out, NamedTensor)
         assert out.dtype == torch.bool
         assert torch.equal(out.tensor(B, L), getattr(a, op)(b))
     assert torch.equal((x > 0).tensor(B, L), a > 0)
     assert torch.equal((0 < x).tensor(B, L), 0 < a)
     assert torch.equal(((b, [L]) < x).tensor(B, L), b < a)
-    q_pos, k_pos = TensorWithAxes(torch.arange(3), [L]), TensorWithAxes(torch.arange(4), [S])
+    q_pos, k_pos = bind(torch.arange(3), L), bind(torch.arange(4), S)
     mask = q_pos >= k_pos
     assert mask.shape == {L: 3, S: 4}
     assert mask.dtype == torch.bool
 
 
-def test_boolean_masks():
-    q_pos, k_pos = TensorWithAxes(torch.arange(3), [L]), TensorWithAxes(torch.arange(4), [S])
+def test_boolean_masks() -> None:
+    q_pos, k_pos = bind(torch.arange(3), L), bind(torch.arange(4), S)
     pad = torch.rand(2, 4) > 0.5
-    pad_mask = TensorWithAxes(pad, [B, S])
+    pad_mask = bind(pad, B, S)
     causal = torch.arange(3)[:, None] >= torch.arange(4)
     combined = (q_pos >= k_pos) & pad_mask
     assert combined.shape == {L: 3, S: 4, B: 2}

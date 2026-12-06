@@ -1,40 +1,55 @@
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any, overload
+
 import torch
 
-from .axis import Axis
-from .tensor import _SCALAR, TensorWithAxes, _union_axes, as_tensor_with_axes
+from .axis import Axis, AxisPair
+from .tensor import _SCALAR, NamedTensor, Operand, Scalar, TensorLike, _union_axes, as_named_tensor
 
 
-def contract(*operands, on=()):
+def _pair_sort_key(ops: list[NamedTensor], pair: AxisPair) -> tuple[int, tuple[tuple[int, int, str], ...]]:
+    positions = tuple(
+        (i, ops[i]._axes.index(a) if a in ops[i]._axes else -1, a.name)
+        for i, a in enumerate(pair.items)
+        if i < len(ops) and isinstance(a, Axis)
+    )
+    return (len(pair.items), positions)
+
+
+def _axis_sort_key(ops: list[NamedTensor], axis: Axis) -> tuple[tuple[tuple[int, int], ...], str]:
+    positions = tuple((i, x._axes.index(axis)) for i, x in enumerate(ops) if axis in x._axes)
+    return (positions, axis.name)
+
+
+def contract(*operands: TensorLike, on: Axis | AxisPair | Iterable[Axis | AxisPair] = ()) -> NamedTensor:
     if not operands:
         raise ValueError("contract requires at least one operand")
-    ops = [as_tensor_with_axes(x) for x in operands]
-    if on == ():
-        items = []
-    elif isinstance(on, (Axis, tuple)):
-        items = [on]
-    elif isinstance(on, list):
-        items = on
-    else:
-        raise TypeError(f"contract on must be Axis, tuple, or list, got {on!r}")
-    for item in items:
-        if not isinstance(item, (Axis, tuple)):
-            raise TypeError(f"contract on item must be Axis or tuple, got {item!r}")
-    groups = [i for i in items if isinstance(i, tuple)] + [i for i in items if isinstance(i, Axis)]
+    ops = [as_named_tensor(x) for x in operands]
+    items: list[Axis | AxisPair] = [on] if isinstance(on, (Axis, AxisPair)) else list(on)
+    pairs = sorted([item for item in items if isinstance(item, AxisPair)], key=lambda p: _pair_sort_key(ops, p))
+    shared = sorted([item for item in items if isinstance(item, Axis)], key=lambda a: _axis_sort_key(ops, a))
+    groups: list[AxisPair | Axis] = [*pairs, *shared]
     remaining = [list(x._axes) for x in ops]
-    ids = [[None] * len(x._axes) for x in ops]
+    ids: list[list[int | None]] = [[None] * len(x._axes) for x in ops]
     next_id = 0
     for group in groups:
         if isinstance(group, Axis):
             axis = group
             holders = [i for i, rest in enumerate(remaining) if axis in rest]
             if len(holders) < min(2, len(ops)):
-                raise ValueError(f"shared axis {axis} must be held by at least {min(2, len(ops))} operands, found in operands {holders}")
+                raise ValueError(
+                    f"shared axis {axis} must be held by at least {min(2, len(ops))} operands, found in operands {holders}"
+                )
             members = [(i, axis) for i in holders]
         else:
-            if len(group) != len(ops) or sum(a is not None for a in group) < 2:
-                raise ValueError(f"paired axes {group} must have one entry per operand ({len(ops)}) with at least 2 axes")
-            members = [(i, a) for i, a in enumerate(group) if a is not None]
-        first = None
+            members = [(i, a) for i, a in enumerate(group.items) if isinstance(a, Axis)]
+            if len(group.items) != len(ops) or len(members) < 2:
+                raise ValueError(
+                    f"paired axes {group} must have one entry per operand ({len(ops)}) with at least 2 axes"
+                )
+        first: tuple[int, Axis, int] | None = None
         for i, axis in members:
             if axis not in remaining[i]:
                 raise ValueError(f"axis {axis} of operand {i} is missing or already consumed")
@@ -43,11 +58,13 @@ def contract(*operands, on=()):
             if first is None:
                 first = (i, axis, n)
             elif n != first[2]:
-                raise ValueError(f"contracted axis {axis} of operand {i} has length {n}, but axis {first[1]} of operand {first[0]} has length {first[2]}")
+                raise ValueError(
+                    f"contracted axis {axis} of operand {i} has length {n}, but axis {first[1]} of operand {first[0]} has length {first[2]}"
+                )
             remaining[i].remove(axis)
             ids[i][pos] = next_id
         next_id += 1
-    free = {}
+    free: dict[Axis, tuple[int, int, int]] = {}
     for i, x in enumerate(ops):
         for pos, axis in enumerate(x._axes):
             if ids[i][pos] is not None:
@@ -62,66 +79,77 @@ def contract(*operands, on=()):
                 free[axis] = (i, n, next_id)
                 ids[i][pos] = next_id
                 next_id += 1
-    args = []
+    args: list[Any] = []
     for x, sub in zip(ops, ids):
-        args += [x._tensor, sub]
+        args.extend((x._tensor, sub))
     args.append([k for _, _, k in free.values()])
-    return TensorWithAxes(torch.einsum(*args), list(free))
+    return NamedTensor(torch.einsum(*args), list(free))
 
 
-def cat(*operands, on, to=None):
+@overload
+def cat(*operands: TensorLike, on: Axis, to: Axis | None = None) -> NamedTensor: ...
+@overload
+def cat(*operands: TensorLike, on: AxisPair, to: Axis) -> NamedTensor: ...
+def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> NamedTensor:
     if not operands:
         raise ValueError("cat requires at least one operand")
-    ops = [as_tensor_with_axes(x) for x in operands]
-    if isinstance(on, tuple):
-        if len(on) != len(ops):
-            raise ValueError(f"cat on tuple length {len(on)} must match operand count {len(ops)}")
+    ops = [as_named_tensor(x) for x in operands]
+    if isinstance(on, AxisPair):
+        if len(on.items) != len(ops):
+            raise ValueError(f"cat on pair length {len(on.items)} must match operand count {len(ops)}")
+        cat_axes = [a for a in on.items if isinstance(a, Axis)]
+        if len(cat_axes) != len(on.items):
+            raise ValueError(f"cat on pair {on} cannot contain skip")
         if to is None:
             raise ValueError(f"cat over differently named axes {on} requires to")
-    elif isinstance(on, Axis):
-        on = (on,) * len(ops)
     else:
-        raise TypeError(f"cat on must be Axis or tuple of Axis, got {on!r}")
+        cat_axes = [on] * len(ops)
     ref = ops[0]
-    if on[0] not in ref._axes:
-        raise ValueError(f"cat operand 0 does not have axis {on[0]}")
+    first_axis = cat_axes[0]
+    if first_axis not in ref._axes:
+        raise ValueError(f"cat operand 0 does not have axis {first_axis}")
     base = ref.shape
-    del base[on[0]]
-    tensors = []
-    for i, (x, axis) in enumerate(zip(ops, on)):
+    del base[first_axis]
+    tensors: list[torch.Tensor] = []
+    for i, (x, axis) in enumerate(zip(ops, cat_axes)):
         if axis not in x._axes:
             raise ValueError(f"cat operand {i} does not have axis {axis}")
         rest = x.shape
         del rest[axis]
         if rest != base:
             raise ValueError(f"cat operand {i} has non-concatenated axes {rest}, expected {base}")
-        order = [axis if a is on[0] else a for a in ref._axes]
+        order = [axis if a is first_axis else a for a in ref._axes]
         tensors.append(x._tensor.permute([x._axes.index(a) for a in order]))
-    pos = ref._axes.index(on[0])
+    pos = ref._axes.index(first_axis)
     axes = list(ref._axes)
-    axes[pos] = on[0] if to is None else to
-    return TensorWithAxes(torch.cat(tensors, dim=pos), axes)
+    axes[pos] = first_axis if to is None else to
+    return NamedTensor(torch.cat(tensors, dim=pos), axes)
 
 
-def stack(*operands, to):
+def stack(*operands: TensorLike, to: Axis) -> NamedTensor:
     if not operands:
         raise ValueError("stack requires at least one operand")
-    ops = [as_tensor_with_axes(x) for x in operands]
+    ops = [as_named_tensor(x) for x in operands]
     ref = ops[0]
     base = ref.shape
     for i, x in enumerate(ops):
         if x.shape != base:
             raise ValueError(f"stack operand {i} has axes {x.shape}, expected {base}")
     tensors = [x._tensor.permute([x._axes.index(a) for a in ref._axes]) for x in ops]
-    return TensorWithAxes(torch.stack(tensors, dim=0), [to, *ref._axes])
+    return NamedTensor(torch.stack(tensors, dim=0), [to, *ref._axes])
 
 
-def unbind(x, on):
-    return as_tensor_with_axes(x).unbind(on)
+def unbind(x: TensorLike, on: Axis) -> tuple[NamedTensor, ...]:
+    return as_named_tensor(x).unbind(on)
 
 
-def where(cond, x, y):
-    args = [as_tensor_with_axes(cond)] + [a if isinstance(a, _SCALAR) else as_tensor_with_axes(a) for a in (x, y)]
-    axes = _union_axes([a for a in args if isinstance(a, TensorWithAxes)])
-    values = [a._align_to(axes) if isinstance(a, TensorWithAxes) else a for a in args]
-    return TensorWithAxes(torch.where(*values), axes)
+def where(cond: TensorLike, x: Operand, y: Operand) -> NamedTensor:
+    c = as_named_tensor(cond)
+    vx: NamedTensor | Scalar = x if isinstance(x, _SCALAR) else as_named_tensor(x)
+    vy: NamedTensor | Scalar = y if isinstance(y, _SCALAR) else as_named_tensor(y)
+    tensors = [t for t in (c, vx, vy) if isinstance(t, NamedTensor)]
+    axes = _union_axes(tensors)
+    cx = c._align_to(axes)
+    tx = vx._align_to(axes) if isinstance(vx, NamedTensor) else vx
+    ty = vy._align_to(axes) if isinstance(vy, NamedTensor) else vy
+    return NamedTensor(torch.where(cx, tx, ty), axes)

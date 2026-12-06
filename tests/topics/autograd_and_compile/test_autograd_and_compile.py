@@ -1,50 +1,66 @@
+from collections.abc import Callable, Sequence
 import math
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, TensorWithAxes, cat, contract, where
+from simpler_torch import Axes, NamedTensor, bind, cat, contract, skip, where
 
 N_BATCH, N_NEW, N_CACHE, N_EMBED, N_HEADS = 2, 5, 3, 16, 4
 
 
-def named_attention(x_raw, w_q, w_k, w_v, k_cache_raw, v_cache_raw):
+def named_attention(
+    x_raw: torch.Tensor,
+    w_q: torch.Tensor,
+    w_k: torch.Tensor,
+    w_v: torch.Tensor,
+    k_cache_raw: torch.Tensor,
+    v_cache_raw: torch.Tensor,
+) -> torch.Tensor:
     B, L, S, H, D, E, In, Out = Axes("B", "L", "S", "H", "D", "E", "In", "Out")
-    x = TensorWithAxes(x_raw, [B, L, E])
+    x = bind(x_raw, B, L, E)
     x_kv = x[L:S]
-    Q = contract(x, (w_q, [In, Out]), on=(E, In))[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    K_new = contract(x_kv, (w_k, [In, Out]), on=(E, In))[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    V_new = contract(x_kv, (w_v, [In, Out]), on=(E, In))[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    Q = contract(x, (w_q, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    K_new = contract(x_kv, (w_k, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    V_new = contract(x_kv, (w_v, [In, Out]), on=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
     K = cat((k_cache_raw, [B, H, S, D]), K_new, on=S)
     V = cat((v_cache_raw, [B, H, S, D]), V_new, on=S)
     n_total = K.shape[S]
-    q_pos = TensorWithAxes(torch.arange(n_total - x.shape[L], n_total), [L])
-    k_pos = TensorWithAxes(torch.arange(n_total), [S])
+    q_pos = bind(torch.arange(n_total - x.shape[L], n_total, device=x_raw.device), L)
+    k_pos = bind(torch.arange(n_total, device=x_raw.device), S)
     raw_scores = contract(Q, K, on=D) / math.sqrt(Q.shape[D])
     scores = where(q_pos >= k_pos, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, on=S).merge(on=[H, D], to=E)
+    out = contract(attn, V, on=S).merge(by=(H, D), to=E)
     return out.tensor(B, L, E)
 
 
-def native_attention(x_raw, w_q, w_k, w_v, k_cache_raw, v_cache_raw):
+def native_attention(
+    x_raw: torch.Tensor,
+    w_q: torch.Tensor,
+    w_k: torch.Tensor,
+    w_v: torch.Tensor,
+    k_cache_raw: torch.Tensor,
+    v_cache_raw: torch.Tensor,
+) -> torch.Tensor:
     b, l, e = x_raw.shape
     d = e // N_HEADS
 
-    def heads(t):
+    def heads(t: torch.Tensor) -> torch.Tensor:
         return t.reshape(b, l, N_HEADS, d).transpose(1, 2)
 
     q = heads(x_raw @ w_q)
     k = torch.cat([k_cache_raw, heads(x_raw @ w_k)], dim=2)
     v = torch.cat([v_cache_raw, heads(x_raw @ w_v)], dim=2)
     s = k.shape[2]
-    mask = torch.arange(s - l, s)[:, None] >= torch.arange(s)[None, :]
+    mask = torch.arange(s - l, s, device=x_raw.device)[:, None] >= torch.arange(s, device=x_raw.device)[None, :]
     scores = (q @ k.transpose(-1, -2)) / math.sqrt(d)
     attn = F.softmax(scores.masked_fill(~mask, -math.inf), dim=-1)
     return (attn @ v).transpose(1, 2).reshape(b, l, e)
 
 
-def make_inputs():
+def make_inputs() -> list[torch.Tensor]:
     torch.manual_seed(0)
     d = N_EMBED // N_HEADS
     shapes = [
@@ -58,13 +74,16 @@ def make_inputs():
     return [torch.randn(*s, dtype=torch.float64, requires_grad=True) for s in shapes]
 
 
-def forward_and_grads(fn, inputs):
+def forward_and_grads(
+    fn: Callable[..., torch.Tensor], inputs: Sequence[torch.Tensor]
+) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
     out = fn(*inputs)
-    grads = torch.autograd.grad((out * torch.linspace(-1, 1, out.numel(), dtype=out.dtype).reshape(out.shape)).sum(), inputs)
+    weights = torch.linspace(-1, 1, out.numel(), dtype=out.dtype, device=out.device).reshape(out.shape)
+    grads = torch.autograd.grad((out * weights).sum(), inputs)
     return out, grads
 
 
-def test_attention_matches_native_forward_and_backward():
+def test_attention_matches_native_forward_and_backward() -> None:
     inputs = make_inputs()
     out_named, grads_named = forward_and_grads(named_attention, inputs)
     out_native, grads_native = forward_and_grads(native_attention, inputs)
@@ -74,26 +93,59 @@ def test_attention_matches_native_forward_and_backward():
         assert torch.allclose(g_named, g_native, atol=1e-10)
 
 
-def test_attention_gradcheck():
+def test_attention_gradcheck() -> None:
     inputs = make_inputs()
     assert torch.autograd.gradcheck(named_attention, inputs)
 
 
-def compiled_block(x_raw, w_raw, bias_raw):
+class NamedMLP(nn.Module):
+    def __init__(self, d_model: int, d_ff: int) -> None:
+        super().__init__()
+        self.ln = nn.LayerNorm(d_model, dtype=torch.float64)
+        self.fc1 = nn.Linear(d_model, d_ff, dtype=torch.float64)
+        self.fc2 = nn.Linear(d_ff, d_model, dtype=torch.float64)
+
+    def forward(self, x: NamedTensor) -> NamedTensor:
+        E, F_ax = Axes("E", "F")
+        return x + x.via(self.ln, by=E).via(self.fc1, by=E, to=F_ax).apply(F.gelu).via(self.fc2, by=F_ax, to=E)
+
+
+def test_via_module_forward_and_backward_matches_native() -> None:
+    torch.manual_seed(1)
+    B, L, E = Axes("B", "L", "E")
+    mlp = NamedMLP(12, 24)
+    x_named_in = torch.randn(3, 5, 12, dtype=torch.float64, requires_grad=True)
+    x_native_in = x_named_in.detach().clone().requires_grad_(True)
+
+    out_named = mlp(bind(x_named_in, B, L, E)).tensor(B, L, E)
+    params = list(mlp.parameters())
+    grads_named = torch.autograd.grad(out_named.square().sum(), [x_named_in, *params])
+
+    out_native = x_native_in + mlp.fc2(F.gelu(mlp.fc1(mlp.ln(x_native_in))))
+    grads_native = torch.autograd.grad(out_native.square().sum(), [x_native_in, *params])
+
+    assert torch.allclose(out_named, out_native, atol=1e-12)
+    for g_named, g_native in zip(grads_named, grads_native):
+        assert torch.allclose(g_named, g_native, atol=1e-12)
+
+
+def compiled_block(x_raw: torch.Tensor, w_raw: torch.Tensor, bias_raw: torch.Tensor) -> torch.Tensor:
     Bc, Lc, Sc, Hc, Dc, Ec, Inc, Outc = Axes("Bc", "Lc", "Sc", "Hc", "Dc", "Ec", "Inc", "Outc")
-    x = TensorWithAxes(x_raw, [Bc, Lc, Ec])
-    q = contract(x, (w_raw, [Inc, Outc]), on=(Ec, Inc))[Outc:Ec].split(on=Ec, to={Hc: 2, Dc: -1})
+    x = bind(x_raw, Bc, Lc, Ec)
+    q = contract(x, (w_raw, [Inc, Outc]), on=Ec & Inc)[Outc:Ec].split(on=Ec, to={Hc: 2, Dc: -1})
     k = q[Lc[::-1]:Sc]
-    scores = contract(q, k, on=Dc) + TensorWithAxes(bias_raw, [Lc, Sc])[Lc[:6], Sc[8:2:-1]]
-    q_pos = TensorWithAxes(torch.arange(6), [Lc])
-    k_pos = TensorWithAxes(torch.arange(6), [Sc])
+    scores = contract(q, k, on=Dc) + bind(bias_raw, Lc, Sc)[Lc[:6], Sc[8:2:-1]]
+    q_pos = bind(torch.arange(6, device=x_raw.device), Lc)
+    k_pos = bind(torch.arange(6, device=x_raw.device), Sc)
     masked = where(q_pos >= k_pos, scores, -math.inf)
     attn = masked.apply(F.softmax, on=Sc)
-    out = contract(attn, k, on=Sc).merge(on=[Hc, Dc], to=Ec)
-    return out.tensor(Lc, Bc, Ec)
+    v_alt = k[Sc:Lc]
+    out = contract(attn, v_alt, on={Hc, Sc & Lc})
+    pooled = out.apply(torch.mean, on=out.axes - {Bc, Lc})
+    return (out + pooled).tensor(Lc, Bc, Dc)
 
 
-def test_compile_fullgraph_matches_eager():
+def test_compile_fullgraph_matches_eager() -> None:
     torch._dynamo.reset()
     torch.manual_seed(0)
     x = torch.randn(3, 6, 8, requires_grad=True)
@@ -102,13 +154,13 @@ def test_compile_fullgraph_matches_eager():
     compiled = torch.compile(compiled_block, fullgraph=True, backend="aot_eager")
     out_eager, grads_eager = forward_and_grads(compiled_block, [x, w, bias])
     out_comp, grads_comp = forward_and_grads(compiled, [x, w, bias])
-    assert out_comp.shape == (6, 3, 8)
+    assert out_comp.shape == (6, 3, 4)
     assert torch.allclose(out_comp, out_eager, atol=1e-6)
     for g_comp, g_eager in zip(grads_comp, grads_eager):
         assert torch.allclose(g_comp, g_eager, atol=1e-6)
 
 
-def test_compile_fullgraph_attention():
+def test_compile_fullgraph_attention() -> None:
     torch._dynamo.reset()
     inputs = make_inputs()
     compiled = torch.compile(named_attention, fullgraph=True, backend="aot_eager")
@@ -117,3 +169,41 @@ def test_compile_fullgraph_attention():
     assert torch.allclose(out_comp, out_native, atol=1e-10)
     for g_comp, g_native in zip(grads_comp, grads_native):
         assert torch.allclose(g_comp, g_native, atol=1e-10)
+
+
+class DynamicNamedModel(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ln = nn.LayerNorm(8)
+        self.fc = nn.Linear(8, 8)
+
+    def forward(self, x_raw: torch.Tensor, scale_raw: torch.Tensor) -> torch.Tensor:
+        Bd, Ld, Sd, Hd, Dd, Ed = Axes("Bd", "Ld", "Sd", "Hd", "Dd", "Ed")
+        x = bind(x_raw, Bd, Ld, Ed)
+        h = x.via(self.ln, by=Ed).via(self.fc, by=Ed)
+        q = h.split(on=Ed, to={Hd: 2, Dd: -1})
+        k = q[Ld[::-1]:Sd]
+        v = q
+        # 3-operand contraction combining shared axis, skip-padded AxisPair, and set `on=`
+        scores = contract(q, k, (scale_raw, [Hd]), on={Dd})
+        probs = scores.apply(F.softmax, on=Sd)
+        mixed = contract(probs, v, (scale_raw, [Hd]), on={Hd, Sd & Ld & skip})
+        centered = mixed - mixed.apply(torch.mean, on=mixed.axes - {Bd})
+        return centered.tensor(Bd, Ld, Dd)
+
+
+def test_compile_fullgraph_dynamic_shapes() -> None:
+    torch._dynamo.reset()
+    torch.manual_seed(2)
+    model = DynamicNamedModel()
+    compiled = torch.compile(model, fullgraph=True, dynamic=True, backend="aot_eager")
+
+    for b_len, l_len in [(2, 5), (4, 9), (1, 7)]:
+        x = torch.randn(b_len, l_len, 8, requires_grad=True)
+        scale = torch.randn(2, requires_grad=True)
+        out_eager, grads_eager = forward_and_grads(model, [x, scale])
+        out_comp, grads_comp = forward_and_grads(compiled, [x, scale])
+        assert out_comp.shape == (b_len, l_len, 4)
+        assert torch.allclose(out_comp, out_eager, atol=1e-6)
+        for g_comp, g_eager in zip(grads_comp, grads_eager):
+            assert torch.allclose(g_comp, g_eager, atol=1e-6)

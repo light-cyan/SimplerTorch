@@ -1,4 +1,4 @@
-"""Acceptance tests for end-to-end design example, autograd across all ops, and torch.compile(fullgraph=True).
+"""Acceptance tests for end-to-end design example, autograd across all ops, and torch.compile(fullgraph=True, dynamic=True).
 
 Requirement reference: design/named-tensor-design.md
 - Section: 核心思想 (autograd & torch.compile fullgraph compatibility)
@@ -8,12 +8,13 @@ Requirement reference: design/named-tensor-design.md
 import math
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, TensorWithAxes, cat, contract, stack, unbind, where
+from simpler_torch import Axes, bind, cat, contract, stack, unbind, where
 
 
-def test_design_doc_comprehensive_example():
+def test_design_doc_comprehensive_example() -> None:
     """Requirement: The complete end-to-end example from design/named-tensor-design.md executes and matches native PyTorch."""
     torch.manual_seed(42)
     B, L, S, H, D, E, In, Out = Axes("Ex_B", "Ex_L", "Ex_S", "Ex_H", "Ex_D", "Ex_E", "Ex_In", "Ex_Out")
@@ -26,32 +27,32 @@ def test_design_doc_comprehensive_example():
     v_cache_raw = torch.randn(2, 4, 10, 8)
     bias_cache_raw = torch.randn(64, 64)
 
-    x = TensorWithAxes(x_raw, [B, L, E])
+    x = bind(x_raw, B, L, E)
     w_q = (w_q_raw, [In, Out])
     w_k = (w_k_raw, [In, Out])
     w_v = (w_v_raw, [In, Out])
 
     x_kv = x[L:S]
-    Q = contract(x, w_q, on=(E, In))[Out:E].split(on=E, to={H: 4, D: -1})
-    K_new = contract(x_kv, w_k, on=(E, In))[Out:E].split(on=E, to={H: 4, D: -1})
-    V_new = contract(x_kv, w_v, on=(E, In))[Out:E].split(on=E, to={H: 4, D: -1})
+    Q = contract(x, w_q, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    K_new = contract(x_kv, w_k, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    V_new = contract(x_kv, w_v, on=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
 
     k_cache = (k_cache_raw, [B, H, S, D])
     v_cache = (v_cache_raw, [B, H, S, D])
     K = cat(k_cache, K_new, on=S)
     V = cat(v_cache, V_new, on=S)
 
-    q_pos = TensorWithAxes(torch.arange(10, 16), [L])
-    k_pos = TensorWithAxes(torch.arange(16), [S])
+    q_pos = bind(torch.arange(10, 16), L)
+    k_pos = bind(torch.arange(16), S)
     causal_mask = q_pos >= k_pos
 
-    bias_cache = TensorWithAxes(bias_cache_raw, [L, S])
+    bias_cache = bind(bias_cache_raw, L, S)
     attn_bias = bias_cache[L[:6], S[:16]]
 
     raw_scores = contract(Q, K, on=D) / math.sqrt(Q.shape[D]) + attn_bias
     scores = where(causal_mask, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, on=S).merge(on=[H, D], to=E)
+    out = contract(attn, V, on=S).merge(by=(H, D), to=E)
     out_tensor = out.tensor(B, L, E)
 
     # Independent native reference.
@@ -67,38 +68,41 @@ def test_design_doc_comprehensive_example():
     assert torch.allclose(out_tensor, out_ref, atol=1e-5, rtol=1e-5)
 
 
-def _all_ops_pipeline(a_raw, b_raw, mask_raw):
+def _all_ops_pipeline(a_raw: torch.Tensor, b_raw: torch.Tensor, mask_raw: torch.Tensor, ln: nn.LayerNorm) -> torch.Tensor:
     B1, L1, S1, K1, T1, M1, N1 = Axes("Cmp_B1", "Cmp_L1", "Cmp_S1", "Cmp_K1", "Cmp_T1", "Cmp_M1", "Cmp_N1")
-    a = TensorWithAxes(a_raw, [B1, L1, S1])
-    b = TensorWithAxes(b_raw, [B1, S1, L1])
+    a = bind(a_raw, B1, L1, S1).via(ln, by=S1)
+    b = bind(b_raw, B1, S1, L1)
     stacked = stack(a, b, to=T1)
     u0, u1 = unbind(stacked, T1)
-    c = cat(u0, u1[L1:K1], on=(L1, K1), to=M1)
+    c = cat(u0, u1[L1:K1], on=L1 & K1, to=M1)
     vals, _ = c.apply(torch.topk, 2, on=M1, to=N1)
-    rev = vals[N1[::-1], S1[3:0:-1]]
+    rev = vals[N1[::-1], S1[::-1]]
     swapped = rev[N1:S1, S1:N1]
-    cond = TensorWithAxes(mask_raw, [B1])
+    cond = bind(mask_raw, B1)
     selected = where(cond, swapped + 1.0, -swapped)
-    reduced = selected.apply(torch.sum, on=[N1, S1])
+    reduced = selected.apply(torch.sum, on={N1, S1})
     return reduced.tensor(B1)
 
 
-def test_autograd_and_compile_fullgraph_across_all_ops():
-    """Requirement: All operators support autograd and torch.compile(fullgraph=True) without graph breaks."""
+def test_autograd_and_compile_fullgraph_across_all_ops() -> None:
+    """Requirement: All operators support autograd and torch.compile(fullgraph=True, dynamic=True) without graph breaks."""
     torch._dynamo.reset()
     torch.manual_seed(0)
-    a = torch.randn(2, 3, 4, dtype=torch.float64, requires_grad=True)
-    b = torch.randn(2, 4, 3, dtype=torch.float64, requires_grad=True)
-    mask = torch.tensor([True, False])
+    ln = nn.LayerNorm(4, dtype=torch.float64)
+    compiled = torch.compile(_all_ops_pipeline, fullgraph=True, dynamic=True, backend="aot_eager")
 
-    compiled = torch.compile(_all_ops_pipeline, fullgraph=True, backend="aot_eager")
+    for b_sz in (2, 3):
+        a = torch.randn(b_sz, 3, 4, dtype=torch.float64, requires_grad=True)
+        b = torch.randn(b_sz, 4, 3, dtype=torch.float64, requires_grad=True)
+        mask = torch.arange(b_sz) % 2 == 0
+        grad_w = torch.linspace(1.5, -2.0, b_sz, dtype=torch.float64)
 
-    out_eager = _all_ops_pipeline(a, b, mask)
-    grads_eager = torch.autograd.grad((out_eager * torch.tensor([1.5, -2.0], dtype=torch.float64)).sum(), (a, b))
+        out_eager = _all_ops_pipeline(a, b, mask, ln)
+        grads_eager = torch.autograd.grad((out_eager * grad_w).sum(), (a, b))
 
-    out_comp = compiled(a, b, mask)
-    grads_comp = torch.autograd.grad((out_comp * torch.tensor([1.5, -2.0], dtype=torch.float64)).sum(), (a, b))
+        out_comp = compiled(a, b, mask, ln)
+        grads_comp = torch.autograd.grad((out_comp * grad_w).sum(), (a, b))
 
-    assert torch.allclose(out_comp, out_eager, atol=1e-10)
-    for g_c, g_e in zip(grads_comp, grads_eager):
-        assert torch.allclose(g_c, g_e, atol=1e-10)
+        assert torch.allclose(out_comp, out_eager, atol=1e-10)
+        for g_c, g_e in zip(grads_comp, grads_eager):
+            assert torch.allclose(g_c, g_e, atol=1e-10)
