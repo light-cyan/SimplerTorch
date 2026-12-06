@@ -20,7 +20,7 @@
 ## 核心实现机制
 
 ### 实例驻留、配对描述符与静态类型体系
-- **`Axis` 与 `AxisPair` 双重驻留**：`Axis.__new__(cls, name)`（校验 `name.isidentifier()`）与 `AxisPair` 分别通过带 `@torch.compiler.assume_constant_result` 装饰器的模块级驻留函数 `_intern_axis` 与 `_intern_pair` 在全局池中驻留唯一实例，仅在首次构造时绑定槽位属性（省略 `__init__`）并直接继承 `object.__hash__` 与 `object.__eq__`。同名 `Axis` 与同序列 `AxisPair` 天然具备值相等性与可哈希性，可直接存入 `set` / `frozenset` 并在 `@torch.compile(fullgraph=True)` 内完成常量折叠；`Axes(*names: str)` 对各参数按空白字符切分合并并校验非空、合法标识符与唯一性后构造有序命名空间。
+- **`Axis` 与 `AxisPair` 双重驻留**：`Axis.__new__(cls, name)`（校验 `name.isidentifier()`）与 `AxisPair` 分别通过带 `@torch.compiler.assume_constant_result` 装饰器的模块级驻留函数 `_intern_axis` 与 `_intern_pair` 以 `dict.setdefault` 原子写入全局池驻留唯一实例，实例设为不可变并实现 `__reduce__` 支持 `pickle` / `copy.deepcopy` / `torch.save` 往返，直接继承 `object.__hash__` 与 `object.__eq__`。同名 `Axis` 与同序列 `AxisPair` 天然具备值相等性与可哈希性，可直接存入 `set` / `frozenset` 并在 `@torch.compile(fullgraph=True)` 内完成常量折叠；`Axes(*names: str)` 对各参数按空白字符切分合并并校验非空、合法标识符、唯一性且不命中 `_AXES_RESERVED`（`Axes` 实例字段与 MRO 类属性集合）后构造有序命名空间。
 - **`Sequence` 与 `Iterable` 类型分层**：`Axes` 实现 `Sequence[Axis]`（提供 `__getitem__` 与 `__len__`），使 `Axes`、`list[Axis]`、`tuple[Axis, ...]` 统一归入 `Sequence[Axis]`；无序参数 `over`（`contract` 必填参数）与 `on`（`apply`）分别注解为 `Axis | AxisPair | Iterable[Axis | AxisPair]` 与 `Axis | Iterable[Axis] | None`，有序参数 `by`、`to` 与进出边界统一注解为 `Sequence[Axis]`。
 
 ### 局部整数动态映射与收缩绑定
@@ -35,9 +35,9 @@
 3. **同步改名封装**：在存活维度列表上将所有带 `: new_ax` 的维度同步替换为目标 `Axis`，构造新的 `NamedTensor` 完成唯一性校验。
 
 ### 对齐广播、结构重塑与模块桥接
-- **对齐广播**：内部方法 `_align_to(target_axes)` 将已有维度 `permute` 至目标相对顺序，并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where` 统一复用。
-- **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`merge(by, to)` 按 `by` 序列次序聚拢目标维度并通过 `math.prod` 计算展平长度；`split(on, to)` 在目标轴原位按 `to` 映射键序 `reshape` 拆分。
-- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim` 关键字参数，并将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
+- **对齐广播**：内部方法 `_align_to(target_axes)` 对 0 维张量直接原样返回以保持 PyTorch 原生标量类型提升语义，其余张量将已有维度 `permute` 至目标相对顺序并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where`（入口校验条件为 `torch.bool`）统一复用。
+- **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`merge(by, to)` 按 `by` 序列次序聚拢目标维度并通过 `math.prod` 计算展平长度；`split(on, to)` 基于被拆分轴 `on` 的长度独立校验与推导 `-1` 尺寸后再在原位 `reshape` 拆分。
+- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
 
 
 ## 测试与验证规划

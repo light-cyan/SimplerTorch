@@ -1,4 +1,9 @@
 from collections.abc import Sequence
+import copy
+import io
+import pickle
+import sys
+import threading
 
 import pytest
 import torch
@@ -91,6 +96,97 @@ def test_axes_validation_errors() -> None:
     for bad_args in (("", "   "), ("B L", "L E"), ("B L", "1E")):
         with pytest.raises(ValueError):
             Axes(*bad_args)
+    for reserved in ("_axes", "count", "index", "B count", "__len__"):
+        with pytest.raises(ValueError):
+            Axes(reserved)
+    # Metaclass-only attributes (e.g. ABCMeta.register) are not instance conflicts.
+    meta_named = Axes("register mro")
+    assert meta_named.register is Axis("register")
+    assert meta_named.mro is Axis("mro")
+    assert len(meta_named) == 2
+
+
+def test_axis_and_pair_immutability() -> None:
+    a = Axis("ImmA")
+    b = Axis("ImmB")
+    pair = a & b
+    with pytest.raises(AttributeError):
+        a.name = "ImmQ"  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        del a.name  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        pair.items = (b, a)  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        del pair.items  # type: ignore[misc]
+    assert Axis("ImmA") is a
+    assert a.name == "ImmA"
+    assert (a & b) is pair
+
+
+def test_axis_and_pair_thread_safe_interning() -> None:
+    n = 1000
+    names = [f"_thr_ax_{i}" for i in range(n)]
+    barrier = threading.Barrier(2)
+    results: list[list[Axis]] = [[], []]
+    pair_results: list[list[AxisPair]] = [[], []]
+    errors: list[BaseException] = []
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        def worker(slot: int) -> None:
+            try:
+                barrier.wait()
+                axes = [Axis(name) for name in names]
+                results[slot] = axes
+                barrier.wait()
+                pair_results[slot] = [axes[i] & axes[i + 1] for i in range(0, n, 2)]
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+
+    assert not errors
+    assert len(results[0]) == len(results[1]) == n
+    assert len(pair_results[0]) == len(pair_results[1]) == n // 2
+    assert all(a is b for a, b in zip(results[0], results[1], strict=True))
+    assert all(p is q for p, q in zip(pair_results[0], pair_results[1], strict=True))
+
+
+def test_pickle_deepcopy_and_torch_save_roundtrip() -> None:
+    B, L = Axes("B L")
+    pair = B & skip & L
+    ax_ns = Axes("B L")
+    raw = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    nt = bind(raw, B, L)
+
+    assert copy.deepcopy(B) is B
+    assert copy.deepcopy(pair) is pair
+    assert copy.deepcopy(skip) is skip
+    assert list(copy.deepcopy(ax_ns)) == [B, L]
+    nt_copy = copy.deepcopy(nt)
+    assert nt_copy.axes == {B, L}
+    assert torch.equal(nt_copy.tensor(B, L), raw)
+
+    assert pickle.loads(pickle.dumps(B)) is B
+    assert pickle.loads(pickle.dumps(pair)) is pair
+    assert pickle.loads(pickle.dumps(skip)) is skip
+    assert list(pickle.loads(pickle.dumps(ax_ns))) == [B, L]
+    nt_pkl = pickle.loads(pickle.dumps(nt))
+    assert nt_pkl.axes == {B, L}
+    assert torch.equal(nt_pkl.tensor(B, L), raw)
+
+    buf = io.BytesIO()
+    torch.save(nt, buf)
+    buf.seek(0)
+    nt_loaded = torch.load(buf, weights_only=False)
+    assert nt_loaded.axes == {B, L}
+    assert torch.equal(nt_loaded.tensor(B, L), raw)
 
 
 def test_construction_and_bind_validation() -> None:

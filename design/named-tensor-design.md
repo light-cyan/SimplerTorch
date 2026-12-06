@@ -21,7 +21,7 @@
 `Axis` 实例与占位符常量 `skip` 支持通过 `&` 运算符链式组合为配对描述符 `AxisPair`（如 `E & In`、`S & L`、`skip & skip & S & L`）。`AxisPair` 按元素序列驻留为同一可哈希实例，按操作数位置一对一记录各操作数参与配对的维度，`skip` 标识对应位置的操作数跳过该组收缩配对，并可直接放入 `set` 或 `frozenset` 集合中。
 
 ### Axes 维度命名空间
-`Axes(*names: str)` 实现 `collections.abc.Sequence[Axis]`，接收一个或多个以空白字符分隔维度名的字符串参数，按顺序切分并合并（校验合并结果非空、各项均为合法 Python 标识符且互异，违反时抛出 `ValueError`），一行构造有序维度命名空间对象并将每个名称绑定为同名属性 `Axis(name)`，同时支持属性读取、下标访问、长度查询与按声明顺序解包赋值：
+`Axes(*names: str)` 实现 `collections.abc.Sequence[Axis]`，接收一个或多个以空白字符分隔维度名的字符串参数，按顺序切分并合并（校验合并结果非空、各项均为合法 Python 标识符、互异且不与 `Axes` 自身属性或方法重名，违反时抛出 `ValueError`），一行构造有序维度命名空间对象并将每个名称绑定为同名属性 `Axis(name)`，同时支持属性读取、下标访问、长度查询与按声明顺序解包赋值：
 
 ```python
 Ax = Axes("B L S", "H D E")

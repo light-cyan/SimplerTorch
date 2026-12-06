@@ -184,6 +184,24 @@ def test_split() -> None:
     with pytest.raises(ValueError):
         x.split(on=E, to={})
 
+    # Zero-length other dimension must still validate and infer strictly on `on`.
+    empty_batch = bind(torch.empty(0, 12), B, E)
+    with pytest.raises(ValueError):
+        empty_batch.split(on=E, to={H: 3, D: 5})
+    inferred = empty_batch.split(on=E, to={H: 3, D: -1})
+    assert inferred.shape == {B: 0, H: 3, D: 4}
+
+    zero_axis = bind(torch.empty(2, 0), B, E)
+    assert zero_axis.split(on=E, to={H: 3, D: -1}).shape == {B: 2, H: 3, D: 0}
+    with pytest.raises(ValueError):
+        zero_axis.split(on=E, to={H: 0, D: -1})
+    with pytest.raises(ValueError):
+        x.split(on=E, to={H: -1, D: -1})
+    with pytest.raises(ValueError):
+        x.split(on=E, to={H: -2, D: 10})
+    with pytest.raises(TypeError):
+        x.split(on=E, to={H: True, D: 20})
+
 
 def test_where() -> None:
     q_pos = bind(torch.arange(3), L)
@@ -200,6 +218,9 @@ def test_where() -> None:
     assert torch.equal(mixed.tensor(B, L, S), torch.where(mask, scores, other))
     with pytest.raises(ValueError, match="S"):
         where(q_pos >= k_pos, (torch.randn(5), [S]), 0.0)
+    for bad_dtype in (torch.uint8, torch.int64, torch.float32):
+        with pytest.raises(TypeError):
+            where((torch.tensor([0, 2], dtype=bad_dtype), [B]), 1.0, 0.0)
 
 
 def test_apply_elementwise() -> None:
@@ -314,6 +335,29 @@ def test_via_nn_modules_and_edge_cases() -> None:
     with pytest.raises(ValueError):
         projected.via(fc, by=E)
 
+    # 7. Output axis collision must fail before invoking stateful modules or functions
+    bn = nn.BatchNorm1d(6)
+    bn.train()
+    mean_before = bn.running_mean.clone()  # type: ignore[union-attr]
+    bx = bind(torch.randn(4, 6), B, E)
+    with pytest.raises(ValueError):
+        bx.via(bn, by=E, to=B)
+    with pytest.raises(ValueError):
+        bx.via(bn, by=E, to=(H, H))
+    assert bn.num_batches_tracked.item() == 0  # type: ignore[union-attr]
+    assert torch.equal(bn.running_mean, mean_before)  # type: ignore[arg-type]
+
+    called = False
+
+    def stateful_fn(t: torch.Tensor, dim: int) -> torch.Tensor:
+        nonlocal called
+        called = True
+        return F.softmax(t, dim=dim)
+
+    with pytest.raises(ValueError):
+        bx.apply(stateful_fn, on=E, to=B)
+    assert not called
+
 
 def test_arithmetic_with_scalars() -> None:
     raw = torch.rand(2, 3) + 1.0
@@ -384,3 +428,23 @@ def test_boolean_masks() -> None:
     assert torch.equal((pad_mask & True).tensor(B, S), pad)
     assert torch.equal((False | pad_mask).tensor(B, S), pad)
     assert torch.equal(((pad, [B, S]) ^ pad_mask).tensor(B, S), torch.zeros_like(pad))
+
+
+def test_zero_dim_broadcast_preserves_pytorch_type_promotion() -> None:
+    vec_raw = torch.tensor([1.0], dtype=torch.float32)
+    scalar_raw = torch.tensor(1.0 + 2**-30, dtype=torch.float64)
+    vec = bind(vec_raw, B)
+    scalar = bind(scalar_raw)
+
+    assert torch.equal((vec == scalar).tensor(B), vec_raw == scalar_raw)
+    assert torch.equal((scalar == vec).tensor(B), scalar_raw == vec_raw)
+    added = vec + scalar
+    expected_add = vec_raw + scalar_raw
+    assert added.dtype == expected_add.dtype == torch.float32
+    assert torch.equal(added.tensor(B), expected_add)
+
+    cond = bind(torch.tensor([True]), B)
+    selected = where(cond, vec, scalar)
+    expected_where = torch.where(torch.tensor([True]), vec_raw, scalar_raw)
+    assert selected.dtype == expected_where.dtype
+    assert torch.equal(selected.tensor(B), expected_where)

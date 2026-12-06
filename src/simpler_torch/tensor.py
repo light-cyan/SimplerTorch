@@ -127,6 +127,8 @@ class NamedTensor:
         return self._tensor.permute([self._axes.index(a) for a in target])
 
     def _align_to(self, target: Sequence[Axis]) -> torch.Tensor:
+        if self._tensor.ndim == 0:
+            return self._tensor
         order = [a for a in target if a in self._axes]
         t = self._tensor.permute([self._axes.index(a) for a in order])
         return t.reshape([t.shape[order.index(a)] if a in self._axes else 1 for a in target])
@@ -208,10 +210,33 @@ class NamedTensor:
         if not to:
             raise ValueError("split requires at least one target axis in to")
         pos = self._axes.index(on)
-        shape = list(self._tensor.shape)
-        shape[pos : pos + 1] = to.values()
+        dim_size = self._tensor.shape[pos]
+        target_sizes = list(to.values())
+        inferred_idx: int | None = None
+        known_prod = 1
+        for i, s in enumerate(target_sizes):
+            if isinstance(s, bool):
+                raise TypeError(f"split target size must be int, got {s!r}")
+            if s == -1:
+                if inferred_idx is not None:
+                    raise ValueError(f"split can infer at most one axis size, got {dict(to)}")
+                inferred_idx = i
+            elif s < 0:
+                raise ValueError(f"split target size must be non-negative or -1, got {dict(to)}")
+            else:
+                known_prod *= s
+        if inferred_idx is not None:
+            if known_prod == 0 or dim_size % known_prod != 0:
+                raise ValueError(f"cannot split axis {on} of size {dim_size} into {dict(to)}")
+            target_sizes[inferred_idx] = dim_size // known_prod
+        elif known_prod != dim_size:
+            raise ValueError(f"cannot split axis {on} of size {dim_size} into {dict(to)}")
         axes = list(self._axes)
         axes[pos : pos + 1] = to.keys()
+        if len(set(axes)) != len(axes):
+            raise ValueError(f"duplicate axes {axes} after splitting {on} into {list(to)}")
+        shape = list(self._tensor.shape)
+        shape[pos : pos + 1] = target_sizes
         return NamedTensor(self._tensor.reshape(shape), axes)
 
     def unbind(self, on: Axis) -> tuple[NamedTensor, ...]:
@@ -254,6 +279,11 @@ class NamedTensor:
             out = fn(self._tensor, *args, **kwargs)
         elif isinstance(on, Axis):
             dims = [self._axes.index(on)]
+            if to is not None:
+                out_axes = list(self._axes)
+                out_axes[dims[0]] = to
+                if len(set(out_axes)) != len(out_axes):
+                    raise ValueError(f"duplicate axes {out_axes} after applying on {on} to {to}")
             out = fn(self._tensor, *args, dim=dims[0], **kwargs)
         else:
             targets = list(on)
@@ -320,6 +350,9 @@ class NamedTensor:
         to_axes = by_axes if to is None else _as_axis_list(to)
         by_pos = [self._axes.index(a) for a in by_axes]
         free_pos = [p for p in range(len(self._axes)) if p not in by_pos]
+        out_axes = [self._axes[p] for p in free_pos] + to_axes
+        if len(set(out_axes)) != len(out_axes):
+            raise ValueError(f"duplicate output axes {out_axes} in via")
         size = self._tensor.shape
         free_sizes = [size[p] for p in free_pos]
         by_sizes = [size[p] for p in by_pos]
@@ -327,7 +360,6 @@ class NamedTensor:
         order = free_pos + by_pos
         t = self._tensor if order == list(range(len(self._axes))) else self._tensor.permute(order)
         out = fn(t.reshape([n, *by_sizes]), *args, **kwargs)
-        out_axes = [self._axes[p] for p in free_pos] + to_axes
         if isinstance(out, tuple):
             return tuple(self._wrap_via(o, n, free_sizes, out_axes, len(to_axes)) for o in out)
         return self._wrap_via(out, n, free_sizes, out_axes, len(to_axes))

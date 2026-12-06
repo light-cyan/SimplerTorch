@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Final, overload
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Final, NoReturn, overload
 
 import torch
 
@@ -13,9 +13,9 @@ _PAIR_POOL: dict[tuple[str | None, ...], AxisPair] = {}
 def _intern_axis(name: str) -> Axis:
     axis = _AXIS_POOL.get(name)
     if axis is None:
-        axis = object.__new__(Axis)
-        axis.name = name
-        _AXIS_POOL[name] = axis
+        new = object.__new__(Axis)
+        object.__setattr__(new, "name", name)
+        axis = _AXIS_POOL.setdefault(name, new)
     return axis
 
 
@@ -23,11 +23,15 @@ def _intern_axis(name: str) -> Axis:
 def _intern_pair(names: tuple[str | None, ...]) -> AxisPair:
     pair = _PAIR_POOL.get(names)
     if pair is None:
-        pair = object.__new__(AxisPair)
-        pair.items = tuple(_intern_axis(n) if n is not None else skip for n in names)
-        pair._names = names
-        _PAIR_POOL[names] = pair
+        new = object.__new__(AxisPair)
+        object.__setattr__(new, "items", tuple(_intern_axis(n) if n is not None else skip for n in names))
+        object.__setattr__(new, "_names", names)
+        pair = _PAIR_POOL.setdefault(names, new)
     return pair
+
+
+def _unpickle_skip() -> _Skip:
+    return skip
 
 
 class _Skip:
@@ -41,6 +45,9 @@ class _Skip:
         if isinstance(other, _Skip):
             return _intern_pair((None, None))
         return NotImplemented
+
+    def __reduce__(self) -> tuple[Callable[[], _Skip], tuple[()]]:
+        return (_unpickle_skip, ())
 
     def __repr__(self) -> str:
         return "skip"
@@ -57,6 +64,15 @@ class Axis:
         if not name.isidentifier():
             raise ValueError(f"axis name must be a valid Python identifier, got {name!r}")
         return _intern_axis(name)
+
+    def __setattr__(self, attr: str, value: object) -> NoReturn:
+        raise AttributeError(f"Axis is immutable; cannot set attribute {attr!r}")
+
+    def __delattr__(self, attr: str) -> NoReturn:
+        raise AttributeError(f"Axis is immutable; cannot delete attribute {attr!r}")
+
+    def __reduce__(self) -> tuple[Callable[[str], Axis], tuple[str]]:
+        return (_intern_axis, (self.name,))
 
     def __getitem__(self, index: int | slice) -> AxisIndex:
         return AxisIndex(self, index)
@@ -81,6 +97,15 @@ class AxisPair:
 
     def __new__(cls, *items: Axis | _Skip) -> AxisPair:
         return _intern_pair(tuple(None if a is skip else a.name for a in items))
+
+    def __setattr__(self, attr: str, value: object) -> NoReturn:
+        raise AttributeError(f"AxisPair is immutable; cannot set attribute {attr!r}")
+
+    def __delattr__(self, attr: str) -> NoReturn:
+        raise AttributeError(f"AxisPair is immutable; cannot delete attribute {attr!r}")
+
+    def __reduce__(self) -> tuple[Callable[[tuple[str | None, ...]], AxisPair], tuple[tuple[str | None, ...]]]:
+        return (_intern_pair, (self._names,))
 
     def __len__(self) -> int:
         return len(self.items)
@@ -119,6 +144,9 @@ class Axes(Sequence[Axis]):
             raise ValueError("Axes requires at least one axis name")
         if len(set(parsed)) != len(parsed):
             raise ValueError(f"duplicate axis names in Axes({', '.join(repr(n) for n in names)})")
+        for name in parsed:
+            if name in _AXES_RESERVED:
+                raise ValueError(f"axis name {name!r} conflicts with Axes attribute")
         axes = tuple(Axis(name) for name in parsed)
         self._axes = axes
         for name, axis in zip(parsed, axes):
@@ -126,6 +154,9 @@ class Axes(Sequence[Axis]):
 
     if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Axis: ...
+
+    def __reduce__(self) -> tuple[type[Axes], tuple[str, ...]]:
+        return (Axes, tuple(a.name for a in self._axes))
 
     @overload
     def __getitem__(self, index: int) -> Axis: ...
@@ -142,3 +173,8 @@ class Axes(Sequence[Axis]):
 
     def __repr__(self) -> str:
         return f"Axes({' '.join(a.name for a in self._axes)!r})"
+
+
+_AXES_RESERVED: Final[frozenset[str]] = frozenset(
+    {"_axes", *(name for cls in Axes.__mro__ for name in cls.__dict__)}
+)

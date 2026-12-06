@@ -154,6 +154,8 @@ def unbind(x: TensorLike, on: Axis) -> tuple[NamedTensor, ...]:
 
 def where(cond: TensorLike, x: Operand, y: Operand) -> NamedTensor:
     c = as_named_tensor(cond)
+    if c.dtype is not torch.bool:
+        raise TypeError(f"where condition must have dtype torch.bool, got {c.dtype}")
     vx: NamedTensor | Scalar = x if isinstance(x, _SCALAR) else as_named_tensor(x)
     vy: NamedTensor | Scalar = y if isinstance(y, _SCALAR) else as_named_tensor(y)
     tensors = [t for t in (c, vx, vy) if isinstance(t, NamedTensor)]

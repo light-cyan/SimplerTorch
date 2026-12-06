@@ -73,7 +73,7 @@ After all development in the current phase is complete, archive the previous pha
 ### Development Environment
 > List the development platform, language, toolchain versions, and environment configuration required to build and run the project.
 - Python `>=3.12` (`.python-version`: `3.12`)
-- Runtime dependency: `torch>=2.1`
+- Runtime dependency: `torch>=2.15`
 - Build & environment: `uv` (`uv_build>=0.9,<0.14`)
 - Dev dependency: `pytest`
 

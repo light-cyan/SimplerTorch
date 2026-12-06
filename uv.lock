@@ -478,7 +478,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torch", specifier = ">=2.1" }]
+requires-dist = [{ name = "torch", specifier = ">=2.15" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]

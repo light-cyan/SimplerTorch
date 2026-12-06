@@ -207,3 +207,23 @@ def test_compile_fullgraph_dynamic_shapes() -> None:
         assert torch.allclose(out_comp, out_eager, atol=1e-6)
         for g_comp, g_eager in zip(grads_comp, grads_eager):
             assert torch.allclose(g_comp, g_eager, atol=1e-6)
+
+
+def test_compile_fullgraph_axes_attribute_access() -> None:
+    torch._dynamo.reset()
+
+    def fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
+        ns = Axes("Ba La Ea Outa")
+        x = bind(x_raw, ns.Ba, ns.La, ns.Ea)
+        y = contract(x, (w_raw, [ns.Ea, ns.Outa]), over=ns.Ea)
+        return y.tensor(ns.Ba, ns.La, ns.Outa)
+
+    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend="aot_eager")
+    x = torch.randn(3, 5, 8, requires_grad=True)
+    w = torch.randn(8, 4, requires_grad=True)
+    out_eager, grads_eager = forward_and_grads(fn, [x, w])
+    out_comp, grads_comp = forward_and_grads(compiled, [x, w])
+    assert out_comp.shape == (3, 5, 4)
+    assert torch.allclose(out_comp, out_eager, atol=1e-6)
+    for g_comp, g_eager in zip(grads_comp, grads_eager):
+        assert torch.allclose(g_comp, g_eager, atol=1e-6)
