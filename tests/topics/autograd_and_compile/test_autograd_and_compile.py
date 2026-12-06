@@ -2,10 +2,11 @@ from collections.abc import Callable, Sequence
 import math
 
 import torch
+from torch._dynamo.testing import CompileCounterWithBackend
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, NamedTensor, bind, cat, contract, skip, where
+from simpler_torch import Axes, Axis, NamedTensor, bind, cat, contract, skip, where
 
 N_BATCH, N_NEW, N_CACHE, N_EMBED, N_HEADS = 2, 5, 3, 16, 4
 
@@ -227,3 +228,47 @@ def test_compile_fullgraph_axes_attribute_access() -> None:
     assert torch.allclose(out_comp, out_eager, atol=1e-6)
     for g_comp, g_eager in zip(grads_comp, grads_eager):
         assert torch.allclose(g_comp, g_eager, atol=1e-6)
+
+
+def test_compile_fullgraph_dynamic_bounded_negative_slice() -> None:
+    torch._dynamo.reset()
+
+    def fn(x_raw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        Ls = Axis("Ls")
+        x = bind(x_raw, Ls)
+        return (
+            x[Ls[8:2:-2]].tensor(Ls),
+            x[Ls[:2:-2]].tensor(Ls),
+            x[Ls[-1:-5:-2]].tensor(Ls),
+        )
+
+    counter = CompileCounterWithBackend("aot_eager")
+    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend=counter)
+    for length in range(12, 24):
+        raw = torch.arange(length, dtype=torch.float32)
+        eager = fn(raw)
+        comp = compiled(raw)
+        for c, e in zip(comp, eager, strict=True):
+            assert torch.equal(c, e)
+    assert counter.frame_count == 1
+
+
+def test_compile_fullgraph_dynamic_multi_axis_crossing_negative_slice_bounds() -> None:
+    torch._dynamo.reset()
+
+    def fn(x_raw: torch.Tensor) -> torch.Tensor:
+        L, S = Axes("L S")
+        x = bind(x_raw, L, S)
+        return x[L[8:2:-2], S[8:2:-2]].tensor(L, S)
+
+    counter = CompileCounterWithBackend("aot_eager")
+    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend=counter)
+    for n_l in (3, 6, 12):
+        for n_s in (3, 7, 13):
+            raw = torch.arange(n_l * n_s, dtype=torch.float32).reshape(n_l, n_s)
+            comp = compiled(raw)
+            expected_rows = [row[8:2:-2] for row in raw.tolist()[8:2:-2]]
+            expected_shape = (len(range(n_l)[8:2:-2]), len(range(n_s)[8:2:-2]))
+            assert comp.shape == expected_shape
+            if comp.numel() > 0:
+                assert comp.tolist() == expected_rows

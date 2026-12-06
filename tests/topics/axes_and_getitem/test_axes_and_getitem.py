@@ -305,6 +305,55 @@ def test_getitem_multiple_negative_steps() -> None:
     assert torch.equal(out.tensor(S, D), expected)
 
 
+def test_getitem_negative_step_edge_lengths_and_storage() -> None:
+    L = Axis("L")
+    slices = [
+        slice(None, None, -1),
+        slice(None, None, -2),
+        slice(8, 2, -2),
+        slice(None, 0, -1),
+        slice(0, None, -1),
+        slice(-1, -5, -2),
+        slice(-100, -100, -1),
+        slice(100, -100, -3),
+        slice(2, 1, -1),
+    ]
+    for n in (0, 1, 2, 5):
+        raw = torch.arange(n, dtype=torch.int64)
+        x = bind(raw, L)
+        for s in slices:
+            assert torch.equal(x[L[s]].tensor(L), _expected_slice(raw, 0, s))
+
+    big = bind(torch.arange(4096, dtype=torch.int64), L)
+    window = big[L[2:1:-1]].tensor(L)
+    assert torch.equal(window, torch.tensor([2], dtype=torch.int64))
+    assert window.untyped_storage().nbytes() == window.element_size()
+
+    strided = big[L[::-4]].tensor(L)
+    assert strided.shape == (1024,)
+    assert strided.untyped_storage().nbytes() == 1024 * strided.element_size()
+
+    extreme_slices = [
+        slice(0, None, -sys.maxsize),
+        slice(2, 0, -sys.maxsize),
+        slice(None, None, -sys.maxsize),
+        slice(2, 0, -(10**30)),
+        slice(None, None, -(10**30)),
+    ]
+    for n in (0, 1, 5):
+        raw = torch.arange(n, dtype=torch.int64)
+        x = bind(raw, L)
+        for s in extreme_slices:
+            assert torch.equal(x[L[s]].tensor(L), _expected_slice(raw, 0, s))
+
+    B = Axis("B")
+    non_contig = torch.arange(20, dtype=torch.int64).reshape(4, 5).transpose(0, 1)
+    assert not non_contig.is_contiguous()
+    x_nc = bind(non_contig, L, B)
+    for s in extreme_slices:
+        assert torch.equal(x_nc[L[s]].tensor(L, B), _expected_slice(non_contig, 0, s))
+
+
 def test_getitem_slice_with_rename() -> None:
     B, L, H, L_pred = Axes("B L H L_pred")
     raw = torch.randn(8, 16, 4)
@@ -314,6 +363,32 @@ def test_getitem_slice_with_rename() -> None:
     assert torch.equal(shifted.tensor(B, L_pred, H), raw[:, :-1])
     rev = x[L[::-1]:L_pred]
     assert torch.equal(rev.tensor(B, L_pred, H), raw.flip(1))
+
+
+def test_getitem_dunder_index_objects() -> None:
+    class Idx:
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+        def __index__(self) -> int:
+            return self.value
+
+    B, L, L_sub = Axes("B L L_sub")
+    raw = torch.arange(24, dtype=torch.int64).reshape(2, 12)
+    x = bind(raw, B, L)
+
+    rev = x[L[Idx(8) : Idx(2) : Idx(-2)]].tensor(B, L)
+    assert torch.equal(rev, torch.tensor([[8, 6, 4], [20, 18, 16]], dtype=torch.int64))
+
+    fwd = x[L[Idx(1) : Idx(7) : Idx(2)]:L_sub, B[-1]].tensor(L_sub)
+    assert torch.equal(fwd, raw[-1, 1:7:2])
+
+    with pytest.raises(ValueError):
+        x[L[Idx(1) : Idx(5) : Idx(0)]]
+    with pytest.raises(TypeError):
+        x[B[Idx(-1)]]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        x[B[torch.tensor(True)]]  # type: ignore[index]
 
 
 def test_getitem_errors() -> None:

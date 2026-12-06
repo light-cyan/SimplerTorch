@@ -136,7 +136,7 @@ proj = contract(x, W, over=E & In)               # 异名轴配对收缩 -> {B: 
 `simpler-torch` 提供两类互补的实例方法，分别无侵入桥接按 `dim=` 选轴的函数算子与按末尾位置槽位约定运行的 `torch.nn.Module` 模块。
 
 ### apply：逐元素与按轴函数桥接
-`x.apply(fn, *args, on=None, to=None, **kwargs)` 用于桥接 `torch` 与 `torch.nn.functional` 中的逐元素变换、按轴归一化、归约与选优算子（禁止在 `**kwargs` 中传入 `keepdim`，传入时抛出 `ValueError`，归约消维后统一通过缺失轴按名广播参与后续运算）：
+`x.apply(fn, *args, on=None, to=None, **kwargs)` 用于桥接 `torch` 与 `torch.nn.functional` 中的逐元素变换、按轴归一化、归约与选优算子（禁止在 `**kwargs` 中传入 `keepdim`、`dim`、`dims` 或 `axis`，传入时抛出 `ValueError`；按轴目标统一通过 `on=` 指定，归约消维后统一通过缺失轴按名广播参与后续运算）：
 - **逐元素保形变换（`on=None, to=None`）**：适用于与维度排列无关的逐元素算子（如 `F.gelu`、`torch.exp`、`F.dropout`），直接调用 `fn` 作用于底层张量并校验输出 `shape` 与输入一致，结果保留原维度映射。
 - **按轴变换与归约（指定无序目标 `on`）**：`on` 的类型为 `Axis | Iterable[Axis] | None`，支持单个 `Axis` 或任意非空互异可迭代维度集合（包括 `set`、`frozenset`、`list`、`tuple`、`Axes`，如 `on=S` 或 `on=x.axes - {B}`；空集合或重复轴抛出 `ValueError`），自动转换为对应的底层整数下标或下标列表作为 `dim=` 传入 `fn`：
   - **显式绑定新轴名（传入单轴 `on` 与 `to`）**：校验输出阶数及除 `on` 外的各轴长度保持一致，无论 `on` 维长度是否变化，一律将输出该维度绑定为 `to`；

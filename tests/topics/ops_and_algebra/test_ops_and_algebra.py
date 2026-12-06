@@ -274,6 +274,14 @@ def test_apply_reduction_and_sets() -> None:
         x.apply(torch.sum, on=S, keepdim=False)
     with pytest.raises(ValueError, match="keepdim"):
         x.apply(torch.sum, keepdim=True)
+    with pytest.raises(ValueError, match="dim"):
+        x.apply(torch.softmax, dim=-1)
+    with pytest.raises(ValueError, match="dim"):
+        x.apply(torch.softmax, on=S, dim=-1)
+    with pytest.raises(ValueError, match="dims"):
+        x.apply(torch.flip, dims=[0])
+    with pytest.raises(ValueError, match="axis"):
+        x.apply(torch.sum, axis=0)
 
 
 def test_via_nn_modules_and_edge_cases() -> None:

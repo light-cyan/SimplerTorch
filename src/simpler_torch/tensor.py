@@ -61,6 +61,35 @@ def _is_operand(other: object) -> TypeGuard[Operand]:
     )
 
 
+def _as_index(value: Any) -> int:
+    return value if isinstance(value, (int, torch.SymInt)) else operator.index(value)
+
+
+def _reverse_slice_to_forward(start: int | None, stop: int | None, step: int, n: int) -> slice:
+    k = torch.sym_min(-step, torch.sym_max(n, 1))
+    if start is None and stop is None:
+        if step == -1:
+            return slice(None)
+        return slice((n - 1) % k, None, k)
+    if start is None:
+        s = n - 1
+    elif start < 0:
+        s = torch.sym_max(start + n, -1)
+    else:
+        s = torch.sym_min(start, n - 1)
+    if stop is None:
+        e = -1
+    elif stop < 0:
+        e = torch.sym_max(stop + n, -1)
+    else:
+        e = torch.sym_min(stop, n - 1)
+    span = torch.sym_max(s - e, 0)
+    count = (span + k - 1) // k
+    lo = torch.sym_min(torch.sym_max(s - torch.sym_max(count - 1, 0) * k, 0), n)
+    hi = torch.sym_min(lo + count * k, torch.sym_max(s + 1, 0))
+    return slice(lo, hi, k)
+
+
 class NamedTensor:
     _tensor: torch.Tensor
     _axes: list[Axis]
@@ -144,7 +173,7 @@ class NamedTensor:
         entries = items if isinstance(items, tuple) else (items,)
         index: list[int | slice] = [slice(None)] * len(self._axes)
         renames: dict[int, Axis] = {}
-        flips: list[int] = []
+        flips: set[int] = set()
         seen: set[int] = set()
         for item in entries:
             new: Axis | None = None
@@ -164,30 +193,36 @@ class NamedTensor:
                     axis, idx = source, slice(None)
             else:
                 axis, idx = item.axis, item.index
-                if isinstance(idx, bool):
+                if not isinstance(idx, slice) and (isinstance(idx, bool) or not isinstance(idx, (int, torch.SymInt))):
                     raise TypeError(f"index on axis {axis} must be a slice or int, got {idx!r}")
             pos = self._axes.index(axis)
             if pos in seen:
                 raise ValueError(f"axis {axis} is specified more than once")
             seen.add(pos)
-            if isinstance(idx, slice) and idx.step is not None and idx.step < 0:
-                if idx.start is None and idx.stop is None:
-                    flips.append(pos)
-                    idx = slice(None, None, -idx.step)
+            if isinstance(idx, slice):
+                start = None if idx.start is None else _as_index(idx.start)
+                stop = None if idx.stop is None else _as_index(idx.stop)
+                step = None if idx.step is None else _as_index(idx.step)
+                if step == 0:
+                    raise ValueError("slice step cannot be zero")
+                if step is not None and step < 0:
+                    idx = _reverse_slice_to_forward(start, stop, step, self._tensor.shape[pos])
+                    flips.add(pos)
                 else:
-                    n = self._tensor.shape[pos]
-                    r = range(*idx.indices(n))
-                    if len(r) == 0:
-                        idx = slice(0, 0, 1)
-                    else:
-                        flips.append(pos)
-                        idx = slice((n - 1) - r[0], (n - 1) - r[-1] + 1, -idx.step)
+                    idx = slice(start, stop, step)
             index[pos] = idx
             if new is not None:
                 renames[pos] = new
-        t = torch.flip(self._tensor, dims=flips) if flips else self._tensor
-        t = t[tuple(index)]
-        axes = [renames.get(p, a) for p, a in enumerate(self._axes) if isinstance(index[p], slice)]
+        t = self._tensor[tuple(index)]
+        axes: list[Axis] = []
+        flip_dims: list[int] = []
+        for p, a in enumerate(self._axes):
+            if isinstance(index[p], slice):
+                if p in flips:
+                    flip_dims.append(len(axes))
+                axes.append(renames.get(p, a))
+        if flip_dims:
+            t = torch.flip(t, dims=flip_dims)
         return NamedTensor(t, axes)
 
     def merge(self, by: Axis | Sequence[Axis], to: Axis) -> NamedTensor:
@@ -272,6 +307,9 @@ class NamedTensor:
     ) -> NamedTensor | tuple[NamedTensor, ...]:
         if "keepdim" in kwargs:
             raise ValueError("apply does not accept keepdim; use missing-axis broadcasting after reduction")
+        for forbidden in ("dim", "dims", "axis"):
+            if forbidden in kwargs:
+                raise ValueError(f"apply does not accept {forbidden}; specify target axes with on=")
         if on is None:
             if to is not None:
                 raise ValueError("apply with to requires a single Axis in on")

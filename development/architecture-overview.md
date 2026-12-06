@@ -30,14 +30,14 @@
 
 ### 按轴局部索引、负步长翻转与同步改名
 `NamedTensor.__getitem__` 将括号内各项映射至 `self._axes` 中互异的源维度位置后分三步执行：
-1. **负步长换算与动态形状兼容翻转**：遇到 `step < 0` 的切片 `s` 时，若 `s.start is None and s.stop is None`（整轴翻转或负步长采样），直接记录该维待翻转并换算为 `slice(None, None, -s.step)`，避免调用 `s.indices(N)` 触发动态维度 `SymInt` 特化；其余带边界的负步长切片通过 `r = range(*s.indices(N))` 换算为空切片 `0:0:1` 或翻转后正步长切片 `slice((N - 1) - r[0], (N - 1) - r[-1] + 1, -s.step)`，对所有待翻转维度合并执行一次 `torch.flip(t, dims=flip_dims)`。
-2. **单通原生索引**：按各维位置组装由 `slice` 与 `int` 构成的原生索引元组一次性取值，消去单点整数索引对应的维度。
+1. **索引校验与负步长正向换算**：单点索引严格校验为 `int`（排除 `bool`，并保留编译期 `torch.SymInt`），切片的非空边界经 `operator.index` 兼容转换（保留 `int` 与 `torch.SymInt` 不触发特化）；遇到 `step < 0` 的切片 `s` 时，先将有效步长符号夹紧至 `k = torch.sym_min(-s.step, torch.sym_max(N, 1))`，无边界 `step == -1` 映射为 `slice(None)`、无边界 `step < -1` 映射为 `slice((N - 1) % k, None, k)`，其余带边界切片通过无分支的 `torch.sym_min` / `torch.sym_max` 符号夹紧与整除换算为上界收紧至 `s + 1` 且满足 `0 <= lo <= hi <= N` 的正向切片 `slice(lo, hi, k)` 并记录待翻转维度，避免动态轴长分支导致的重编译膨胀与极大步长在底层 C++ 切片中的 64 位整数溢出。
+2. **先切后翻**：先按各维位置组装由 `slice` 与 `int` 构成的原生索引元组一次性取值（消去单点整数索引维度并仅保留目标窗口视图），再将待翻转维度映射至切片后的存活维度下标，合并执行一次 `torch.flip(t, dims=flip_dims)`，避免翻转整块原始张量存储。
 3. **同步改名封装**：在存活维度列表上将所有带 `: new_ax` 的维度同步替换为目标 `Axis`，构造新的 `NamedTensor` 完成唯一性校验。
 
 ### 对齐广播、结构重塑与模块桥接
 - **对齐广播**：内部方法 `_align_to(target_axes)` 对 0 维张量直接原样返回以保持 PyTorch 原生标量类型提升语义，其余张量将已有维度 `permute` 至目标相对顺序并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where`（入口校验条件为 `torch.bool`）统一复用。
 - **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`merge(by, to)` 按 `by` 序列次序聚拢目标维度并通过 `math.prod` 计算展平长度；`split(on, to)` 基于被拆分轴 `on` 的长度独立校验与推导 `-1` 尺寸后再在原位 `reshape` 拆分。
-- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
+- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim`、`dim`、`dims`、`axis` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
 
 
 ## 测试与验证规划
