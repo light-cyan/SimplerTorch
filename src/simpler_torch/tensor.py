@@ -209,6 +209,8 @@ class NamedTensor:
                     idx = _reverse_slice_to_forward(start, stop, step, self._tensor.shape[pos])
                     flips.add(pos)
                 else:
+                    if step is not None and step > 1:
+                        step = torch.sym_min(step, torch.sym_max(self._tensor.shape[pos], 1))
                     idx = slice(start, stop, step)
             index[pos] = idx
             if new is not None:

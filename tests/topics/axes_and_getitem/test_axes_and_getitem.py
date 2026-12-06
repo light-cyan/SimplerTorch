@@ -283,6 +283,29 @@ def test_getitem_positive_slices_and_int_index() -> None:
     assert torch.equal(x[L[1:12:3]].tensor(B, L, H, D), raw[:, 1:12:3])
 
 
+def test_getitem_extreme_positive_steps() -> None:
+    L, S = Axes("L S")
+    extreme_slices = [
+        slice(None, None, sys.maxsize),
+        slice(1, None, sys.maxsize),
+        slice(1, 4, sys.maxsize),
+        slice(4, 1, sys.maxsize),
+        slice(None, None, 10**30),
+        slice(2, 5, 10**30),
+    ]
+    for n in (0, 1, 5):
+        raw = torch.arange(n * 2, dtype=torch.int64).reshape(n, 2)
+        x = bind(raw, L, S)
+        for s in extreme_slices:
+            assert torch.equal(x[L[s]].tensor(L, S), _expected_slice(raw, 0, s))
+
+    non_contig = torch.arange(20, dtype=torch.int64).reshape(4, 5).transpose(0, 1)
+    assert not non_contig.is_contiguous()
+    x_nc = bind(non_contig, L, S)
+    for s in extreme_slices:
+        assert torch.equal(x_nc[L[s]].tensor(L, S), _expected_slice(non_contig, 0, s))
+
+
 @pytest.mark.parametrize(
     "s",
     [slice(None, None, -1), slice(None, None, -2), slice(8, 2, -2), slice(None, 3, -1), slice(-2, None, -3), slice(2, 8, -1), slice(100, -100, -4)],
