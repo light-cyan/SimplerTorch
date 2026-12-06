@@ -38,14 +38,14 @@ compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 ## 2. 自动求导、确定性与性能权衡
 - **完整支持 PyTorch 自动求导**：`bind`、`.tensor(*axes)`、`[]`（含改名、互换与正负步长切片）、`contract`、`cat`、`stack`、`unbind`、`merge`、`split`、`where`、`apply`、`via` 以及运算符底层均直接映射为原生 PyTorch 算子，可微运算的梯度会完整反向传播至输入张量与 `nn.Module` 参数。
 - **无序集合参数的确定性执行**：向 `contract(..., over=...)` 或 `apply(..., on=...)` 传入 `set` / `frozenset` 等无序容器时，库内部会以确定性顺序生成底层 `torch.einsum` 参数或 `dim` 列表，保证多次执行与编译追踪得到一致的计算图结构。
-- **Eager 模式的 Python 调度开销**：每次运算都需要执行维度集合校验并构造新的 `NamedTensor` 包装对象。对于包含大量小张量、碎算子的模型，Eager 模式下会引入一定的 CPU 调度开销，建议通过 `torch.compile` 将包装层完全编译消除。
-- **物理连续性与隐式内存拷贝**：按名对齐（如二元广播对齐、`via` 末尾维重排、`.tensor(*axes)` 定序导出）在底层可能触发 `permute` 及后续的连续性重排拷贝。对接 FlashAttention、Triton 等对物理内存布局敏感的自定义核函数时，应先用 `.tensor(*axes)` 导出并在原生层显式调用 `.contiguous()`。
+- **Eager 模式的 Python 调度开销**：每次运算都需要执行维度集合校验并构造新的 `NamedTensor` 包装对象。对于包含大量小张量、碎算子的模型，Eager 模式下会引入一定的 CPU 调度开销；使用 `torch.compile` 成功捕获后，轴名校验与处理可在追踪期完成。
+- **物理连续性与隐式内存拷贝**：按名对齐（如二元广播对齐、`via` 末尾维重排、`.tensor(*axes)` 定序导出）在底层可能触发 `permute` 及后续的连续性重排拷贝。`.tensor(*axes)` 导出指定维序后，当 FlashAttention、Triton 等自定义核函数要求连续 stride 时，再在原生层显式调用 `.contiguous()`。
 
 
 ## 3. 接口约束与常见误区
 
 ### 同名维度拒绝长度为 `1` 的隐式广播
-在二元运算、`where` 以及 `contract` 的自由维度对齐中，共有同名轴必须长度完全相等，即便一侧长度为 `1` 也会直接抛出 `ValueError`。若需要沿某一维度广播，应确保只在一个操作数上保留该轴（例如通过单点索引 `ax[0]` 或归约算子消去该轴，或用不同 `Axis` 区分两个维度）。
+在二元运算、`where` 以及 `contract` 的自由维度对齐中，共有同名轴必须长度完全相等：同名轴 `1` 对 `1` 合法，`1` 对 `N > 1` 抛出 `ValueError`，仅单侧持有的轴自动广播。若需要沿某一维度广播，应确保只在一个操作数上保留该轴（例如通过单点索引 `ax[0]` 或归约算子消去该轴，或用不同 `Axis` 区分两个维度）。
 
 ### `Axis` / `Axes` 命名与保留字限制
 - 单个维度名称必须满足 `name.isidentifier()`，不能包含空格、连字符或以数字开头（`Axes(...)` 字符串参数中的空白字符用作名称分隔符）。

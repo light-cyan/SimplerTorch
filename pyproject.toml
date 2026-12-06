@@ -1,6 +1,6 @@
 [project]
 name = "simpler-torch"
-version = "0.1.0"
+version = "0.1.0.post1"
 description = "Named-axis tensors on top of PyTorch"
 readme = "README.md"
 license = "MIT"

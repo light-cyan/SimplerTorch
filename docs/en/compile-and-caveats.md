@@ -38,14 +38,14 @@ Under `torch.compile(..., fullgraph=True, dynamic=True)`, `NamedTensor.__getitem
 ## 2. Autograd, Determinism, and Performance Trade-offs
 - **Full PyTorch autograd support**: `bind`, `.tensor(*axes)`, `[]` (including rename, swap, and positive/negative-step slicing), `contract`, `cat`, `stack`, `unbind`, `merge`, `split`, `where`, `apply`, `via`, and operators all map directly to native PyTorch ops, so gradients for differentiable operations flow cleanly back to input tensors and `nn.Module` parameters.
 - **Deterministic execution for unordered collections**: Passing unordered containers (`set`, `frozenset`) to `contract(..., over=...)` or `apply(..., on=...)` deterministically orders the underlying `torch.einsum` specification or `dim` list, ensuring consistent computation graphs across runs and tracing.
-- **Eager-mode Python dispatch overhead**: Every operation validates axis sets and constructs a new `NamedTensor` wrapper. For models with many small tensors and fine-grained ops, eager mode adds CPU dispatch overhead; use `torch.compile` to compile away the wrapper layer.
-- **Contiguity and implicit memory copies**: Name-based alignment (binary broadcasting alignment, `via` trailing-axis reordering, `.tensor(*axes)` ordered export) may trigger `permute` and subsequent contiguity copies. When interfacing with layout-sensitive custom kernels such as FlashAttention or Triton, export via `.tensor(*axes)` and call `.contiguous()` explicitly at the native boundary.
+- **Eager-mode Python dispatch overhead**: Every operation validates axis sets and constructs a new `NamedTensor` wrapper. For models with many small tensors and fine-grained ops, eager mode adds CPU dispatch overhead; when captured with `torch.compile`, axis-name validation and bookkeeping resolve during tracing.
+- **Contiguity and implicit memory copies**: Name-based alignment (binary broadcasting alignment, `via` trailing-axis reordering, `.tensor(*axes)` ordered export) may trigger `permute` and subsequent contiguity copies. `.tensor(*axes)` exports the requested axis order; when a downstream custom kernel such as FlashAttention or Triton requires contiguous strides, call `.contiguous()` explicitly at the native boundary.
 
 
 ## 3. API Constraints and Common Pitfalls
 
 ### Shared Axis Names Refuse Size-`1` Implicit Broadcasting
-In binary operations, `where`, and free-axis alignment in `contract`, shared axis names must have identical lengths; even if one side has size `1`, a `ValueError` is raised. To broadcast along a dimension, ensure that only one operand holds that axis (e.g., eliminate it via single-point indexing `ax[0]` or reduction, or distinguish the two dimensions with different `Axis` names).
+In binary operations, `where`, and free-axis alignment in `contract`, shared axis names must have identical lengths: `1` vs `1` is valid, `1` vs `N > 1` raises `ValueError`, and an axis present on only one side broadcasts automatically. To broadcast along a dimension, ensure that only one operand holds that axis (e.g., eliminate it via single-point indexing `ax[0]` or reduction, or distinguish the two dimensions with different `Axis` names).
 
 ### `Axis` / `Axes` Naming and Reserved Names
 - Each individual axis name must satisfy `name.isidentifier()`—it cannot contain spaces, hyphens, or leading digits (whitespace inside `Axes(...)` strings acts as the name separator).

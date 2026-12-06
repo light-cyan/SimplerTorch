@@ -1,78 +1,61 @@
 # simpler-torch
 [English](README.md) | 简体中文
 
-基于 PyTorch 的具名维度张量库。它在内部将张量维度建模为具名集合与长度映射，只在进出原生 PyTorch 与神经网络模块的边界显式定序，并支持 `autograd` 与 `torch.compile(..., fullgraph=True, dynamic=True)`（编译适用条件见 [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)）。
+基于 PyTorch 的具名维度张量库，支持 `autograd` 与 `torch.compile(..., fullgraph=True, dynamic=True)`（编译适用条件见 [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)）。在绑定处定义一次张量的轴，后续运算自动携带这些名称向下传递，让每条表达式直接写出参与当前计算的轴：
+
+```python
+B, L, S, H, D = storch.Axes("B L S H D")
+q = storch.bind(q_raw, B, L, H, D)
+k = storch.bind(k_raw, B, S, H, D)
+v = storch.bind(v_raw, B, S, H, D)
+bias = storch.bind(bias_raw, L, S)  # 逐样本偏置只需绑定为 (B, L, S)
+
+scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
+attn = scores.apply(F.softmax, on=S)
+out = storch.contract(attn, v, over=S)
+```
+
+这三行与注意力公式一一对应：沿 `D` 求查询与键的内积、加上 `bias`、沿键位置 `S` 归一化，再沿 `S` 对值加权求和。无论 `bias` 是共享的 `(L, S)` 还是逐样本的 `(B, L, S)`，也无论 `q` 是否在分组查询注意力（GQA）中增加分组轴 `G`（`(B, L, H, G, D)` 对 `(B, S, H, D)`），这三行计算都可以原样复用。
 
 
 ## 解决什么问题
-`simpler-torch` 不会减少底层数学计算量，它的核心价值在于大幅降低高维张量代码的心智负担与静默 Bug 的排查成本：
-- **砍掉维度位置体操**：告别满屏的 `unsqueeze`、`transpose`、`permute` 与硬编码 `dim=-2`。算子按维度名称自动对齐，缺失轴自动执行外积广播（例如一维 `q_pos >= k_pos` 直接生成 `{L, S}` 掩码）；在中途新增一个时间维 `T` 或分组维 `G` 时，不涉及该维度的代码一行都不用改。
-- **把静默 Bug 变成当场报错**：同名维度强制校验严格等长，即便长度为 `1` 也拒绝隐式广播，从根源拦截漏掉 `squeeze` 导致的静默膨胀；在入口用独立 `Axis`（如 `L` 与 `S`）区分方阵维度后，按名缩并从根源避免静默转置，且在算子显式要求 `S` 而输入缺失 `S` 或混用角色时当场报错（若入口把两个角色都绑定为 `L`，库不会代为猜测用户本意）。
-- **代码即自校验文档**：用运行时强校验的具名语义替代极易过期的 `# shape: [B, H, L, D]` 注释，确保代码与维度契约始终一致。
+- **轴先定义，直接按数学公式写代码**：轴定义从入口绑定起随 `NamedTensor` 一起流动，每一步运算只指明当前数学操作涉及的轴（如 `over=D`、`on=S`）。
+- **张量定义演进时公式保持不变**：算子按名称对齐共有轴，缺失轴按外积自动广播。调整张量的阶数或轴顺序——例如将共享 `(L, S)` 偏置升级为 `(B, L, S)`，或引入分组轴 `G`、时间轴 `T`——只需修改该张量的绑定处，不涉及该轴的下游表达式保持不变。
+- **精确的按名对齐保证**：同名轴参与对齐时必须严格等长（含长度为 `1` 的轴），在运行期当场拦截意外的形状失配；`L` 与 `S` 等不同 `Axis` 对象即使长度相同也按各自身份独立对齐，显式位置顺序仅出现在进出原生 PyTorch 的边界（`bind`、`.via`、`.tensor`）。
 
 
 ## 适用边界与权衡
-- **4D+ 高维场景收益最高**：最适合多头 / GQA / MLA 注意力、视频与 3D 视觉、MoE 路由、科学计算及新架构原型等高维张量变换；常规 2D/3D 简单网络直接使用原生 PyTorch 往往更轻快。
-- **建议配合 `torch.compile`**：Eager 模式下每次运算都会执行维度校验并构造包装对象，适合搭配 `torch.compile` 将包装层消除。
-- **自定义核函数在边界显式控制布局**：按名对齐在底层可能触发 `permute` 与内存重排拷贝；对接 FlashAttention、Triton 等对物理连续性敏感的核函数时，通过 `.tensor(*axes)` 导出后显式管理 `.contiguous()`。
+- **适合多条表达式反复使用同一组轴的代码**：只要同一批具名维度在多步计算间反复组合——如注意力变体（MHA / GQA / MLA）、3D 视觉与视频、MoE 路由、科学计算，乃至一维位置关系 `q_pos >= k_pos`——都能显著获益；若张量只是直接传给一次现成的位置算子，直接使用原生 PyTorch 更轻便。
+- **建议配合 `torch.compile`**：Eager 模式下每步运算都会校验轴元数据并构造包装对象；在编译图成功捕获后，轴名校验与处理可在追踪期完成。
+- **自定义核函数在边界显式控制布局**：按名对齐在底层会按需执行维度置换。`.tensor(*axes)` 按指定维序导出张量；当 FlashAttention、Triton 等底层核函数要求连续 stride 时，再显式调用 `.contiguous()`。
 
 关于编译、性能与接口约束的详细说明，请参阅 [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)。
 
 
 ## 快速上手
-
-### 5 行感受按名运算
-归约自动消维、缺失轴自动广播，不再需要 `keepdim=True`、`unsqueeze` 或硬编码 `dim=-1`：
+在入口绑定原生张量，用 `.via` 桥接标准 `nn.Module`，按轴名完成计算，最后通过 `.tensor` 按指定顺序导出：
 
 ```python
-import torch
-import simpler_torch as storch
-
-B, L, S = storch.Axes("B L S")
-scores = storch.bind(torch.randn(2, 6, 10), B, L, S)
-
-# 沿 S 求均值后仅剩 {B, L}，相减时自动沿缺失轴 S 广播
-centered = scores - scores.apply(torch.mean, on=S)
-
-# {L} 与 {S} 比较自动外积生成 {L, S} 因果掩码
-causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(10), S)
-```
-
-### 进阶示例：5D 分组查询注意力（GQA）
-维度越多，按名对齐的收益越明显。下面演示 5D GQA（`Q` 含 `{B, L, H_kv, G, D}`，`K`/`V` 含 `{B, S, H_kv, D}`）与带 `B` 维的 `(B, L, S)` 偏置，全程无需 `repeat_interleave`、`unsqueeze` 或手动 `transpose`：
-
-```python
-import math
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 import simpler_torch as storch
 
-B, L, S, H_kv, G, D, E, In, Out = storch.Axes("B L S H_kv G D E In Out")
+B, L, S, E = storch.Axes("B L S E")
+ln = nn.LayerNorm(16)
 
-x_raw = torch.randn(2, 6, 64)
-w_q = torch.randn(64, 64)           # (E, H_kv * G * D)
-w_k = torch.randn(64, 16)           # (E, H_kv * D)
-w_v = torch.randn(64, 16)           # (E, H_kv * D)
-bias_raw = torch.randn(2, 6, 6)     # (B, L, S)
-ln = nn.LayerNorm(64)
+# 入口绑定并沿 E 轴调用原生 nn.Module
+x = storch.bind(torch.randn(2, 6, 16), B, L, E).via(ln, by=E)
 
-# 1. 入口绑定、零侵入调用 nn.LayerNorm，并将键值分支序列维换绑为 S
-x = storch.bind(x_raw, B, L, E).via(ln, by=E)
-x_kv = x[L: S]
+# 沿 E 计算序列间相似度得到 {B, L, S}；沿 S 求均值自动消去 S，相减时自动广播对齐
+scores = storch.contract(x, x[L: S], over=E)
+centered = scores - scores.apply(torch.mean, on=S)
 
-# 2. 异名缩并后直接拆分 Out：Q 为 5D {B, L, H_kv, G, D}，K/V 为 4D {B, S, H_kv, D}
-q = storch.contract(x, (w_q, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, G: 4, D: -1})
-k = storch.contract(x_kv, (w_k, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
-v = storch.contract(x_kv, (w_v, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
-
-# 3. 零 repeat_interleave 的 GQA 打分、3D 偏置自动广播到 5D、外积因果掩码与出口定序
-bias = storch.bind(bias_raw, B, L, S)
-scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
-causal = storch.bind(torch.arange(x.shape[L]), L) >= storch.bind(torch.arange(x_kv.shape[S]), S)
-attn = storch.where(causal, scores, -math.inf).apply(F.softmax, on=S)
-out = storch.contract(attn, v, over=S).merge(by=(H_kv, G, D), to=E).tensor(B, L, E)
+# 一维 {L} 与 {S} 自动外积生成因果掩码，最后按 (B, L, S) 定序导出
+causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(6), S)
+masked = storch.where(causal, centered, 0.0).tensor(B, L, S)
 ```
+
+关于 `split` / `merge` 拆合轴、异名缩并以及完整的 5D 分组查询注意力 + KV Cache 端到端示例，请参阅 [使用教程](docs/zh/tutorial.md)。
 
 
 ## 环境要求与安装
@@ -87,5 +70,5 @@ uv add simpler-torch
 
 
 ## 文档导航
-- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴变换、对齐广播、缩并与结构算子、`apply` / `via` 生态桥接、端到端实战与公开 API 速查。
+- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴变换、对齐广播、缩并与结构算子、`apply` / `via` 生态桥接、5D GQA 端到端实战与公开 API 速查。
 - [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)：`torch.compile(fullgraph=True, dynamic=True)` 实践准则、自动求导与性能权衡、接口约束与常见误区。

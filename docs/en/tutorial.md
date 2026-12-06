@@ -71,7 +71,7 @@ Every axis operation in `simpler-torch` centers on four keyword arguments with d
 | `by=` | Source axis sequence whose memory ordering matters | Ordered (`Axis` or `Sequence[Axis]`) | `merge`, `via` |
 | `to=` | Target axis names for newly created, split, merged, or rebound outputs | Target axis, ordered sequence, or length mapping | `cat`, `stack`, `merge`, `split`, `apply`, `via` |
 
-One rule of thumb covers everything: **use `over=` / `on=` when order does not matter, `by=` when physical ordering matters, and `to=` to name output axes**.
+One rule of thumb covers everything: **use `over=` / `on=` when order does not matter, `by=` when physical ordering matters, and `to=` to name output axes**. For example, `merge(by=(H, D), to=E)` and `merge(by=(D, H), to=E)` neither require knowing which positions `H` and `D` occupy in the input tensor, yet they define different flattening orders.
 
 
 ## 4. Per-Axis Indexing and Transforms `[]`
@@ -99,7 +99,7 @@ x_tgt = x[L[1:]: L_tgt]          # Autoregressive target slice + rename -> {B: 2
 `NamedTensor` supports standard arithmetic operators (`+`, `-`, `*`, `/`, `//`, `%`, `**`, plus unary `-x`, `+x`, `abs(x)`), comparison operators (`<`, `<=`, `>`, `>=`, `==`, `!=`), and bitwise/boolean mask operators (`&`, `|`, `^`, `~`). Operands may be `NamedTensor`, `(torch.Tensor, axes)` tuples, or Python scalars (`int`, `float`, `bool`), with full forward and reflected operator support.
 
 Binary operations between tensors follow two strict rules:
-1. **Shared axis names require strict equal lengths**: Any axis present on both sides must have the exact same size; even if one side has size `1`, a `ValueError` is raised instead of implicit broadcasting.
+1. **Shared axis names require strict equal lengths**: Any axis present on both sides must have the exact same size—`1` vs `1` is valid, while `1` vs `N > 1` raises `ValueError` instead of implicit broadcasting.
 2. **Missing axes broadcast automatically via outer product**: Any axis present on only one side is automatically unsqueezed to size `1` on the other side, and the result's axis set is the union of both sides.
 
 With these two rules, post-reduction centering, Hadamard products, cross-axis outer products, and multidimensional mask combinations read naturally (for two-tensor Hadamard or outer products, prefer `*`):
