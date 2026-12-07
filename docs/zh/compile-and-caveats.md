@@ -24,8 +24,8 @@ def forward_fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
 compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 ```
 
-### 可在被编译函数内部局部声明 `Axis` 与 `Axes`
-`Axis` 与 `AxisPair` 按名称全局驻留并在追踪期完成常量折叠。在被编译函数内部直接编写 `B, L, E = storch.Axes("B L E")` 或通过命名空间属性 `ax.B` 读取维度对象，不会引起图断裂，也不会导致重复编译。
+### 可在被编译函数内部局部使用 `Axis`、`Axes` 与 `ax`
+`Axis` 与 `AxisPair` 按名称全局驻留并在追踪期完成常量折叠。在被编译函数内部直接编写 `B, L, E = storch.Axes("B L E")` 或通过 `ax.B` 读取维度对象，不会引起图断裂，也不会导致重复编译。
 
 ### 动态形状下的整图捕获与跨尺寸复用
 在 `torch.compile(..., fullgraph=True, dynamic=True)` 模式下，`NamedTensor.__getitem__` 对负步长切片（如 `x[L[::-1]]`、`x[L[8:2:-2]]`、`x[L[-1:-5:-2]]`）采用无分支符号换算与翻转实现。需区分**整图捕获（无图断裂）**与**跨尺寸复用同一张图**：在常规非空动态尺寸变化下可复用同一编译图；当输入尺寸跨越 0/1 特化或切片结果长度变为 0/1 等边界时，PyTorch `dynamic=True` 仍可能按自身守卫规则触发少量重编译，但所有尺寸均保持整图捕获。项目当前的动态整图测试基于 `aot_eager` 后端验证。
@@ -45,11 +45,12 @@ compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 ## 3. 接口约束与常见误区
 
 ### 同名维度拒绝长度为 `1` 的隐式广播
-在二元运算、`where` 以及 `contract` 的自由维度对齐中，共有同名轴必须长度完全相等：同名轴 `1` 对 `1` 合法，`1` 对 `N > 1` 抛出 `ValueError`，仅单侧持有的轴自动广播。若需要沿某一维度广播，应确保只在一个操作数上保留该轴（例如通过单点索引 `ax[0]` 或归约算子消去该轴，或用不同 `Axis` 区分两个维度）。
+在二元运算、`where` 以及 `contract` 的自由维度对齐中，共有同名轴必须长度完全相等：同名轴 `1` 对 `1` 合法，`1` 对 `N > 1` 抛出 `ValueError`，仅单侧持有的轴自动广播。若需要沿某一维度广播，应确保只在一个操作数上保留该轴（例如通过单点索引 `A[0]` 或归约算子消去该轴，或用不同 `Axis` 区分两个维度）。
 
-### `Axis` / `Axes` 命名与保留字限制
+### `Axis` / `Axes` / `ax` 命名与保留字限制
 - 单个维度名称必须满足 `name.isidentifier()`，不能包含空格、连字符或以数字开头（`Axes(...)` 字符串参数中的空白字符用作名称分隔符）。
 - 同一次 `Axes(...)` 调用中不能出现重复名称，也不能与 `Axes` 自身属性或 `Sequence` 方法（如 `_axes`、`count`、`index`）重名。
+- `ax.<name>` 跳过 `__xxx__` 魔术属性并要求合法标识符，且对象本身不可修改（非法访问、赋值或删除均抛出 `AttributeError`）。
 
 ### `apply` 的禁止参数与使用边界
 - 调用 `x.apply(fn, ...)` 时禁止在关键字参数中传入 `keepdim`、`dim`、`dims` 或 `axis`（传入会直接抛出 `ValueError`）；归约后若需与原张量继续运算，直接利用缺失轴自动广播即可。

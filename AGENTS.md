@@ -79,10 +79,10 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Architecture and Modules
 > Describe the system's overall structure, principal components, their responsibilities and relationships, and key boundaries and contracts.
-- `axis.py`: Interned `Axis` (`_intern_axis`) and `AxisPair` (`_intern_pair`) descriptors, `skip` placeholder (`&` chaining), `AxisIndex` subscript descriptors, and `Axes` (`Sequence[Axis]`) namespaces.
+- `axis.py`: Interned `Axis` (`_intern_axis`) and `AxisPair` (`_intern_pair`) descriptors, `skip` placeholder (`&` chaining), `AxisIndex` subscript descriptors, `Axes` (`Sequence[Axis]`) namespaces, and stateless dynamic axis-lookup singleton `ax` (`_Ax`).
 - `tensor.py`: `NamedTensor` wrapper (`_tensor`, `_axes`, `.axes`, `.shape`, `.tensor(*axes)`), `bind`, `as_named_tensor`, unified per-axis indexing and `src: dst` structural mapping in `__getitem__`, `unbind(on)`, `apply(..., on, to)`, `via(..., by, to)`, and aligned broadcasting operators.
 - `ops.py`: Multi-tensor operations `contract`, `cat`, `stack`, `unbind`, and `where`.
-- `__init__.py`: Public API exports (`Axis`, `Axes`, `AxisIndex`, `AxisPair`, `skip`, `NamedTensor`, `bind`, `contract`, `cat`, `stack`, `unbind`, `where`).
+- `__init__.py`: Public API exports (`Axis`, `Axes`, `AxisIndex`, `AxisPair`, `ax`, `skip`, `NamedTensor`, `bind`, `contract`, `cat`, `stack`, `unbind`, `where`).
 
 ### Module and Documentation Entry Points
 > List source module paths, key files, and documentation entry points.
@@ -99,4 +99,4 @@ After all development in the current phase is complete, archive the previous pha
 
 ### Development Progress
 > Record progress within the current phase, including completed work, work in progress, the current focus, and next steps.
-- Completed: Core library and topic test suites in `src/simpler_torch/` and `tests/topics/` synchronized with `design/named-tensor-design.md` (`NamedTensor`, `bind`, `Axis` identifier validation, whitespace-separated `Axes("...")`, `AxisPair` & `skip`, unified `[]` indexing and `src: dst` structural mapping, `contract(..., over=...)`, `on` vs `by` semantics, `apply` `keepdim` rejection, `via` module bridge, dynamic-shape negative-step slicing, and Python 3.12 static type annotations).
+- Completed: Core library and topic test suites in `src/simpler_torch/` and `tests/topics/` synchronized with `design/named-tensor-design.md` (`NamedTensor`, `bind`, `Axis` identifier validation, whitespace-separated `Axes("...")`, stateless `ax` dynamic lookup singleton, `AxisPair` & `skip`, unified `[]` indexing and `src: dst` structural mapping, `contract(..., over=...)`, `on` vs `by` semantics, `apply` `keepdim` rejection, `via` module bridge, dynamic-shape negative-step slicing, and Python 3.12 static type annotations).

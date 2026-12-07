@@ -5,26 +5,25 @@
 
 
 ## 1. 维度声明与跨作用域互通
-在 `simpler-torch` 中，张量的每个维度由一个不可变的 `Axis` 对象唯一标识。`Axis` 按名称全局驻留，因此在任意函数、类或模块中各自声明的同名维度天然等价，无需在模块间传来传去：
+在 `simpler-torch` 中，张量的每个维度由不可变的 `Axis` 对象唯一标识。`Axis` 按名称全局驻留，在任意函数、类或模块中拿到的同名维度都是同一个对象，无需跨模块传递：
 
 ```python
 import simpler_torch as storch
+from simpler_torch import ax
 
-# 单个声明（要求名称为合法 Python 标识符）
-B = storch.Axis("B")
-
-# 批量声明：支持空白字符分隔字符串、多参数或混合写法
-L, S, H, D, E = storch.Axes("L S H D E")
-assert storch.Axis("B") is B
-```
-
-`Axes` 同时实现 `Sequence[Axis]` 与属性命名空间，既支持解包、索引、切片与 `len()`，也可直接通过属性读取：
-
-```python
-ax = storch.Axes("B L", "E")
+# 1. 免字符串快捷写法：ax.<name> 等价于 storch.Axis("<name>")
 assert ax.B is storch.Axis("B")
-assert len(ax) == 3 and ax[:2] == (ax.B, ax.L)
+
+# 2. 批量声明：支持空白分隔、多参数或混合写法，可直接解包
+L, S, H, D = storch.Axes("L S", "H", "D")
+assert L is storch.Axis("L") is ax.L
+
+# 3. Axes 同时实现 Sequence[Axis] 与属性命名空间，支持索引、切片、len() 与属性读取
+dims = storch.Axes("B L E")
+assert len(dims) == 3 and dims[:2] == (dims.B, dims.L)
 ```
+
+维度名称须为合法 Python 标识符；`ax.<name>` 跳过 `__xxx__` 魔术属性（抛出 `AttributeError`），适合不提前解包、随手写在张量表达式或函数默认参数里的场景。
 
 
 ## 2. 边界定序：入口绑定、元数据与出口导出
@@ -78,11 +77,11 @@ raw_lbe = x.tensor(L, B, E)   # shape: (6, 2, 32)
 `NamedTensor.__getitem__` 将单张量的局部索引与结构重构统一在一次 `[]` 表达式中完成：未提及的维度原样保留，逗号分隔的各项书写顺序完全等价，单次调用中不可重复指定同一源维度，输出也不可产生重名维度。
 
 ### 按轴索引：切片与单点消维
-- **按轴切片 `ax[s]`**：支持任意正步长与负步长切片（如 `x[L[:4]]`、`x[L[6:1:-2]]`），变换后保留原轴名。
-- **单点消维 `ax[i]`**：按正负整数下标取值（如 `x[B[0]]`、`x[L[-1]]`），并从结果维度集合中消去 `ax`。
+- **按轴切片 `A[s]`**：支持任意正步长与负步长切片（如 `x[L[:4]]`、`x[L[6:1:-2]]`），变换后保留原轴名。
+- **单点消维 `A[i]`**：按正负整数下标取值（如 `x[B[0]]`、`x[L[-1]]`），并从结果维度集合中消去 `A`。
 
 ### 维度改名、拆轴与合轴
-在 `simpler-torch` 中，维度改名、拆轴、合轴与局部合拆等结构变换全部统一为 `x[src: dst]` 的映射写法（不接受步长位，兼容含 `0` 长度维度的张量）：冒号左侧 `src` 指定源维度（单个 `Axis`、带切片的 `ax[s]` 或非空有序序列如 `(H, D)`、`(H[:2], D)`，单点消维 `ax[i]` 不可出现在左侧）；右侧 `dst` 指定目标维度（单个 `Axis` 或非空有序长度映射 `Mapping[Axis, int]`，如 `{H: 4, D: -1}`，至多一项填 `-1` 自动推导长度）：
+在 `simpler-torch` 中，维度改名、拆轴、合轴与局部合拆等结构变换全部统一为 `x[src: dst]` 的映射写法（不接受步长位，兼容含 `0` 长度维度的张量）：冒号左侧 `src` 指定源维度（单个 `Axis`、带切片的 `A[s]` 或非空有序序列如 `(H, D)`、`(H[:2], D)`，单点消维 `A[i]` 不可出现在左侧）；右侧 `dst` 指定目标维度（单个 `Axis` 或非空有序长度映射 `Mapping[Axis, int]`，如 `{H: 4, D: -1}`，至多一项填 `-1` 自动推导长度）：
 
 | 变换形态 | 写法示例 | 语义说明 |
 | :--- | :--- | :--- |
@@ -310,7 +309,8 @@ def attention_step_gqa(
 | :--- | :--- |
 | `Axis(name)` | 创建或获取全局驻留的不可变维度对象（`name` 需为合法 Python 标识符） |
 | `Axes(*names)` | 批量声明维度命名空间（空白分隔），同时支持属性访问与 `Sequence[Axis]` 操作 |
-| `AxisIndex(axis, index)` | `ax[index]` 生成的按轴下标描述符，供 `NamedTensor.__getitem__` 使用 |
+| `ax` | `Axis(name)` 的免字符串快捷访问对象，`ax.B` 等价于 `Axis("B")`（跳过 `__xxx__` 魔术属性） |
+| `AxisIndex(axis, index)` | `axis[index]` 生成的按轴下标描述符，供 `NamedTensor.__getitem__` 使用 |
 | `AxisPair(*items)` | 由 `&` 链式构造的跨操作数配对描述符，按操作数位置对应各参与维度 |
 | `skip` | `AxisPair` 中的跳过占位常量，标识对应位置操作数不参与该组收缩配对 |
 | `NamedTensor(tensor, *axes)` | 带具名维度的张量包装类（支持变长 `Axis` 或单个 `Sequence[Axis]`） |

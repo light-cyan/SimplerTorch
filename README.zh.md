@@ -47,20 +47,20 @@ out = storch.contract(attn, v, over=S)
 import torch
 import torch.nn as nn
 import simpler_torch as storch
+from simpler_torch import ax
 
-B, L, S, E = storch.Axes("B L S E")
 ln = nn.LayerNorm(16)
 
 # 入口绑定并沿 E 轴调用原生 nn.Module
-x = storch.bind(torch.randn(2, 6, 16), B, L, E).via(ln, by=E)
+x = storch.bind(torch.randn(2, 6, 16), ax.B, ax.L, ax.E).via(ln, by=ax.E)
 
 # 沿 E 计算序列间相似度得到 {B, L, S}；沿 S 求均值自动消去 S，相减时自动广播对齐
-scores = storch.contract(x, x[L: S], over=E)
-centered = scores - scores.apply(torch.mean, on=S)
+scores = storch.contract(x, x[ax.L: ax.S], over=ax.E)
+centered = scores - scores.apply(torch.mean, on=ax.S)
 
 # 一维 {L} 与 {S} 自动外积生成因果掩码，最后按 (B, L, S) 定序导出
-causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(6), S)
-masked = storch.where(causal, centered, 0.0).tensor(B, L, S)
+causal = storch.bind(torch.arange(6), ax.L) >= storch.bind(torch.arange(6), ax.S)
+masked = storch.where(causal, centered, 0.0).tensor(ax.B, ax.L, ax.S)
 ```
 
 
@@ -76,5 +76,5 @@ uv add simpler-torch
 
 
 ## 文档导航
-- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴索引与 `src: dst` 结构映射、对齐广播、缩并与拼接算子、`apply` / `via` 生态桥接、5D GQA 端到端实战与公开 API 速查。
+- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes` / `ax`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴索引与 `src: dst` 结构映射、对齐广播、缩并与拼接算子、`apply` / `via` 生态桥接、5D GQA 端到端实战与公开 API 速查。
 - [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)：`torch.compile(fullgraph=True, dynamic=True)` 实践准则、自动求导与性能权衡、接口约束与常见误区。

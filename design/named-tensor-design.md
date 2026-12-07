@@ -30,27 +30,14 @@ B, L, S, H, D, E = Ax
 B, L, E = Axes("B L E")
 ```
 
-### 免字符串声明：`ax` 单例与 `@with_axes` 装饰器
-除 `Axis("...")` 与 `Axes("...")` 外，库提供全局单例 `ax` 与函数装饰器 `@with_axes`，支持免字符串声明并复用驻留维度对象：
-- **动态取轴与哨兵占位（`ax`）**：读取 `ax` 的任意合法 Python 标识符属性（如 `ax.E`、`ax.C_in`、`ax.L_pred`）均直接返回全局驻留的 `Axis(name)` 实例，跳过 `__xxx__` 魔术属性（抛出 `AttributeError`）；同时 `ax` 作为 `@with_axes` 的占位默认值使用，运行期本身不是 `Axis` 实例，漏加 `@with_axes` 而误将 `ax` 传入算子时会立即报错，静态类型检查下兼容 `Axis` 注解且属性访问推导为 `Axis`。
-- **定义期原地绑定（`@with_axes`）**：用于修饰函数与方法（含 `staticmethod` 与 `classmethod`），在定义期一次性扫描目标函数的仅关键字默认参数（`__kwdefaults__`），将默认值为 `ax`（按对象身份 `is ax` 判定，不干扰其他普通 `Axis` 默认参数）的项原地替换为同名驻留实例 `Axis(name)`，并直接返回原函数或原描述符本身；若位置参数默认值（`__defaults__`）中出现 `ax`，则在定义期抛出 `ValueError`，强制要求轴占位参数位于 `*` 之后。函数运行期与普通带常量默认值的函数完全一致，零额外包装开销且天然兼容 `torch.compile(..., fullgraph=True)`。
+### 免字符串取轴单例：ax
+除 `Axis("...")`（支持动态字符串构造）与 `Axes("...")`（封闭命名空间与有序 `Sequence[Axis]`）外，库提供全局不可变单例 `ax`，读取任意合法 Python 标识符属性（如 `ax.B`、`ax.L`、`ax.E`、`ax.C_in`）即返回对应的全局驻留 `Axis(name)` 实例，跳过 `__xxx__` 魔术属性（抛出 `AttributeError`）。`ax` 的属性访问在静态类型检查下直接推导为 `Axis`，与 `Axis("...")`、`Axes("...")` 同名驻留完全等价，既可直接用于张量表达式，也可直接用作原生函数默认参数并在 `torch.compile(..., fullgraph=True)` 下常量折叠：
 
 ```python
-from simpler_torch import Axis, NamedTensor, ax, bind, with_axes
+from simpler_torch import Axis, NamedTensor, ax, bind
 
-# 1. 临时按属性免字符串取轴（与 Axis / Axes 同名驻留等价）
 x = bind(torch.randn(8, 16, 256), ax.B, ax.L, ax.E)
-
-# 2. 在高频用轴函数签名中用 @with_axes + ax 按行分组声明局部轴变量
-@with_axes
-def split_heads(
-    x: NamedTensor,
-    n_heads: int,
-    *,
-    E: Axis = ax,
-    H: Axis = ax, D: Axis = ax,
-) -> NamedTensor:
-    return x[E: {H: n_heads, D: -1}]
+heads = x[ax.E: {ax.H: 4, ax.D: -1}]
 ```
 
 

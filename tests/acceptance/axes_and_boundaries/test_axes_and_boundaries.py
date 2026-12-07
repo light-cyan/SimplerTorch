@@ -1,37 +1,18 @@
-"""Acceptance tests for Axis, AxisIndex, AxisPair, skip, Axes, ax, with_axes, NamedTensor boundaries, and public API.
+"""Acceptance tests for Axis, AxisIndex, AxisPair, skip, Axes, ax, NamedTensor boundaries, and public API.
 
 Requirement reference: design/named-tensor-design.md
-- Section: 维度对象与命名空间 (Axis, AxisIndex, AxisPair & skip, Axes, ax & @with_axes)
+- Section: 维度对象与命名空间 (Axis, AxisIndex, AxisPair & skip, Axes, ax)
 - Section: 带轴张量与进出边界 (bind & NamedTensor construction, metadata, scalar interface, .tensor(*axes))
 """
 
-from collections.abc import Iterable, Sequence
-import copy
-import functools
-import inspect
 import pickle
+from collections.abc import Iterable, Sequence
 
 import pytest
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 import simpler_torch
-from simpler_torch import (
-    Axes,
-    Axis,
-    AxisIndex,
-    AxisPair,
-    NamedTensor,
-    ax,
-    bind,
-    cat,
-    contract,
-    skip,
-    stack,
-    unbind,
-    with_axes,
-)
+from simpler_torch import Axes, Axis, AxisIndex, AxisPair, NamedTensor, ax, bind, skip
 
 
 def _make_axis_in_other_scope(name: str) -> Axis:
@@ -51,7 +32,6 @@ def test_public_exports() -> None:
         "AxisPair",
         "ax",
         "skip",
-        "with_axes",
         "NamedTensor",
         "bind",
         "contract",
@@ -143,6 +123,49 @@ def test_axes_namespace_sequence_unpacking_and_uniqueness() -> None:
         Axis("1invalid")
     with pytest.raises(ValueError):
         Axes("Acc_Ok 1invalid")
+
+
+def test_ax_singleton_interning_immutability_and_usage() -> None:
+    """Requirement: ax returns globally interned Axis for valid identifiers, rejects dunder/invalid names, is immutable, and works in expressions and default args."""
+    B, L, E, C_in = Axes("Acc_Ax_B Acc_Ax_L Acc_Ax_E Acc_Ax_C_in")
+    assert ax.Acc_Ax_B is B is Axis("Acc_Ax_B")
+    assert ax.Acc_Ax_L is L is Axis("Acc_Ax_L")
+    assert ax.Acc_Ax_E is E is Axis("Acc_Ax_E")
+    assert ax.Acc_Ax_C_in is C_in is Axis("Acc_Ax_C_in")
+    assert repr(ax) == "ax"
+    assert pickle.loads(pickle.dumps(ax)) is ax
+
+    # Dunder and non-identifier attributes must raise AttributeError.
+    with pytest.raises(AttributeError):
+        _ = ax.__not_a_real_dunder__
+    with pytest.raises(AttributeError):
+        getattr(ax, "__custom__")
+    with pytest.raises(AttributeError):
+        getattr(ax, "1invalid")
+    with pytest.raises(AttributeError):
+        getattr(ax, "a b")
+
+    # Immutability.
+    with pytest.raises(AttributeError):
+        ax.Acc_Ax_B = B
+    with pytest.raises(AttributeError):
+        del ax.Acc_Ax_B
+
+    # Direct usage in tensor expressions (design doc example) and native function default arguments.
+    def split_heads(
+        raw: torch.Tensor,
+        *,
+        b_ax: Axis = ax.Acc_Ax_B,
+        l_ax: Axis = ax.Acc_Ax_L,
+        e_ax: Axis = ax.Acc_Ax_E,
+    ) -> NamedTensor:
+        x = bind(raw, b_ax, l_ax, e_ax)
+        return x[e_ax: {ax.Acc_Ax_H: 4, ax.Acc_Ax_D: -1}]
+
+    raw = torch.randn(2, 5, 12)
+    heads = split_heads(raw)
+    assert heads.shape == {B: 2, L: 5, ax.Acc_Ax_H: 4, ax.Acc_Ax_D: 3}
+    assert torch.equal(heads.tensor(B, L, ax.Acc_Ax_H, ax.Acc_Ax_D), raw.reshape(2, 5, 4, 3))
 
 
 def test_construction_valid_forms_and_zero_dim() -> None:
@@ -256,188 +279,3 @@ def test_tensor_export_ordering_and_validation() -> None:
         x.tensor(B, B, L)
     with pytest.raises(ValueError):
         x.tensor(B, L, E, E)
-
-
-# --- ax singleton & @with_axes decorator ---
-
-
-def test_ax_singleton_dynamic_access_and_safety() -> None:
-    """Requirement: ax.<ident> returns interned Axis(name), rejects dunder/invalid names, is not an Axis at runtime, and is immutable/serializable."""
-    E_ns, C_in_ns, L_pred_ns = Axes("Acc_Ax_E Acc_Ax_C_in Acc_Ax_L_pred")
-    assert ax.Acc_Ax_E is E_ns is Axis("Acc_Ax_E")
-    assert ax.Acc_Ax_C_in is C_in_ns is Axis("Acc_Ax_C_in")
-    assert ax.Acc_Ax_L_pred is L_pred_ns is Axis("Acc_Ax_L_pred")
-    assert ax._acc_priv is Axis("_acc_priv")
-    assert ax.ax is Axis("ax") and ax.ax is not ax
-
-    assert not isinstance(ax, Axis)
-    assert not isinstance(ax, Sequence)
-    assert not isinstance(ax, Iterable)
-    assert (ax == Axis("ax")) is False
-    assert repr(ax) == "ax"
-    assert not hasattr(ax, "__dict__")
-
-    for bad_name in ("__len__", "__iter__", "__wrapped__", "__custom__", "__", "___", "1bad", "a-b", "a b", ""):
-        assert not hasattr(ax, bad_name)
-        with pytest.raises(AttributeError):
-            getattr(ax, bad_name)
-
-    with pytest.raises(AttributeError):
-        ax.Acc_Ax_E = E_ns  # type: ignore[misc]
-    with pytest.raises(AttributeError):
-        del ax.Acc_Ax_E  # type: ignore[misc]
-
-    assert copy.copy(ax) is ax
-    assert copy.deepcopy(ax) is ax
-    assert pickle.loads(pickle.dumps(ax)) is ax
-
-
-def test_with_axes_definition_time_binding_and_descriptors() -> None:
-    """Requirement: @with_axes binds kw-only `is ax` defaults in-place, preserves other defaults, returns original object/descriptor, and supports methods/static/classmethod/wrappers."""
-    B, E, H, D, Out = Axes("Acc_Wa_B Acc_Wa_E Acc_Wa_H Acc_Wa_D Acc_Wa_Out")
-
-    def split_heads(
-        x: NamedTensor,
-        n_heads: int,
-        *,
-        Acc_Wa_E: Axis = ax,
-        Acc_Wa_H: Axis = ax,
-        Acc_Wa_D: Axis = ax,
-        keep_axis: Axis = Out,
-        scale: float = 0.5,
-    ) -> tuple[NamedTensor, Axis, float]:
-        return x[Acc_Wa_E: {Acc_Wa_H: n_heads, Acc_Wa_D: -1}], keep_axis, scale
-
-    ret = with_axes(split_heads)
-    assert ret is split_heads
-    sig = inspect.signature(split_heads)
-    assert sig.parameters["Acc_Wa_E"].default is E
-    assert sig.parameters["Acc_Wa_H"].default is H
-    assert sig.parameters["Acc_Wa_D"].default is D
-    assert sig.parameters["keep_axis"].default is Out
-    assert sig.parameters["scale"].default == 0.5
-
-    x = bind(torch.randn(2, 12), B, E)
-    res, kept, sc = split_heads(x, 3)
-    assert res.shape == {B: 2, H: 3, D: 4}
-    assert kept is Out and sc == 0.5
-    # Explicit keyword override at call site still works.
-    assert split_heads(x, 3, Acc_Wa_H=Out)[0].shape == {B: 2, Out: 3, D: 4}
-
-    # Descriptor identity preserved for staticmethod and classmethod.
-    def _raw_stat(t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> NamedTensor:
-        return t[Acc_Wa_E: Acc_Wa_Out]
-
-    def _raw_cls(cls: type, t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> tuple[type, NamedTensor]:
-        return cls, t[Acc_Wa_E: Acc_Wa_Out]
-
-    sm = staticmethod(_raw_stat)
-    cm = classmethod(_raw_cls)
-    assert with_axes(sm) is sm
-    assert with_axes(cm) is cm
-
-    def _passthrough(fn: object) -> object:
-        @functools.wraps(fn)  # type: ignore[arg-type]
-        def _inner(*args: object, **kwargs: object) -> object:
-            return fn(*args, **kwargs)  # type: ignore[operator]
-
-        return _inner
-
-    class Ops:
-        stat_direct = sm
-        cls_direct = cm
-
-        @with_axes
-        def inst(self, t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> NamedTensor:
-            return t[Acc_Wa_E: Acc_Wa_Out]
-
-        @staticmethod
-        @with_axes
-        def stat_inner(t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> NamedTensor:
-            return t[Acc_Wa_E: Acc_Wa_Out]
-
-        @classmethod
-        @with_axes
-        def cls_inner(cls, t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> tuple[type, NamedTensor]:
-            return cls, t[Acc_Wa_E: Acc_Wa_Out]
-
-        @with_axes
-        @_passthrough
-        def wrapped_inst(self, t: NamedTensor, *, Acc_Wa_E: Axis = ax, Acc_Wa_Out: Axis = ax) -> NamedTensor:
-            return t[Acc_Wa_E: Acc_Wa_Out]
-
-    ops = Ops()
-    assert ops.inst(x).shape == {B: 2, Out: 12}
-    assert Ops.stat_direct(x).shape == {B: 2, Out: 12}
-    assert Ops.stat_inner(x).shape == {B: 2, Out: 12}
-    assert Ops.cls_direct(x)[0] is Ops and Ops.cls_direct(x)[1].shape == {B: 2, Out: 12}
-    assert Ops.cls_inner(x)[0] is Ops and Ops.cls_inner(x)[1].shape == {B: 2, Out: 12}
-    assert ops.wrapped_inst(x).shape == {B: 2, Out: 12}  # type: ignore[operator]
-
-
-def test_with_axes_validation_and_atomicity() -> None:
-    """Requirement: @with_axes rejects positional/positional-only `ax` defaults with ValueError without mutating kwdefaults, and rejects non-functions with TypeError."""
-    def bad_pos(x: NamedTensor, E: Axis = ax, *, H: Axis = ax) -> NamedTensor:
-        return x
-
-    with pytest.raises(ValueError):
-        with_axes(bad_pos)
-    # Atomicity: kwdefaults must remain untouched on validation failure.
-    assert bad_pos.__kwdefaults__ is not None and bad_pos.__kwdefaults__["H"] is ax
-
-    def bad_posonly(x: NamedTensor, E: Axis = ax, /) -> NamedTensor:
-        return x
-
-    with pytest.raises(ValueError):
-        with_axes(bad_posonly)
-
-    for bad_target in (123, ax, len, object()):
-        with pytest.raises(TypeError):
-            with_axes(bad_target)  # type: ignore[arg-type]
-
-
-def test_forgotten_with_axes_ax_sentinel_fails_immediately() -> None:
-    """Requirement: Omitting @with_axes and passing the `ax` sentinel into operators raises immediately."""
-    B, E, Out = Axes("Acc_Fg_B Acc_Fg_E Acc_Fg_Out")
-    raw = torch.randn(2, 4)
-    x = bind(raw, B, E)
-
-    def forgot(t: torch.Tensor, *, E: Axis = ax) -> NamedTensor:
-        return bind(t, B, E)
-
-    with pytest.raises(TypeError):
-        forgot(raw)
-    with pytest.raises(TypeError):
-        NamedTensor(raw, [B, ax])
-    with pytest.raises(TypeError):
-        x.tensor(B, ax)
-    with pytest.raises(TypeError):
-        _ = ax[0]  # type: ignore[index]
-    with pytest.raises(TypeError):
-        _ = x[ax: Out]
-    with pytest.raises(TypeError):
-        _ = x[E: ax]
-    with pytest.raises(TypeError):
-        _ = x[E: {ax: 2, Out: -1}]
-    with pytest.raises(TypeError):
-        _ = ax & E
-    with pytest.raises(TypeError):
-        AxisPair(B, ax)
-    with pytest.raises((TypeError, ValueError)):
-        contract(x, x, over=ax)
-    with pytest.raises((TypeError, ValueError)):
-        cat(x, x, on=ax)
-    with pytest.raises(TypeError):
-        cat(x, x, on=E, to=ax)
-    with pytest.raises(TypeError):
-        stack(x, x, to=ax)
-    with pytest.raises((TypeError, ValueError)):
-        unbind(x, ax)
-    with pytest.raises((TypeError, ValueError)):
-        x.apply(F.softmax, on=ax)
-    with pytest.raises(TypeError):
-        x.apply(F.softmax, on=E, to=ax)
-    with pytest.raises((TypeError, ValueError)):
-        x.via(nn.Linear(4, 4), by=ax)
-    with pytest.raises((TypeError, ValueError)):
-        x.via(nn.Linear(4, 4), by=E, to=ax)

@@ -47,20 +47,20 @@ Bind native tensors at entry, bridge standard `nn.Module` layers with `.via`, co
 import torch
 import torch.nn as nn
 import simpler_torch as storch
+from simpler_torch import ax
 
-B, L, S, E = storch.Axes("B L S E")
 ln = nn.LayerNorm(16)
 
 # Bind at entry and apply a native nn.Module along E
-x = storch.bind(torch.randn(2, 6, 16), B, L, E).via(ln, by=E)
+x = storch.bind(torch.randn(2, 6, 16), ax.B, ax.L, ax.E).via(ln, by=ax.E)
 
 # Pairwise similarity over E -> {B, L, S}; mean on S drops S and subtraction broadcasts it back
-scores = storch.contract(x, x[L: S], over=E)
-centered = scores - scores.apply(torch.mean, on=S)
+scores = storch.contract(x, x[ax.L: ax.S], over=ax.E)
+centered = scores - scores.apply(torch.mean, on=ax.S)
 
 # Outer-product causal mask from 1D {L} and {S}, then export as (B, L, S)
-causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(6), S)
-masked = storch.where(causal, centered, 0.0).tensor(B, L, S)
+causal = storch.bind(torch.arange(6), ax.L) >= storch.bind(torch.arange(6), ax.S)
+masked = storch.where(causal, centered, 0.0).tensor(ax.B, ax.L, ax.S)
 ```
 
 
@@ -76,5 +76,5 @@ uv add simpler-torch
 
 
 ## Documentation
-- [Tutorial](docs/en/tutorial.md): Complete guide covering `Axis` / `Axes`, the four-keyword syntax (`over` / `on` / `by` / `to`), `[]` per-axis indexing and `src: dst` structural mapping, aligned broadcasting, contraction and concatenation ops, `apply` / `via` ecosystem bridges, an end-to-end 5D GQA example, and a public API quick reference.
+- [Tutorial](docs/en/tutorial.md): Complete guide covering `Axis` / `Axes` / `ax`, the four-keyword syntax (`over` / `on` / `by` / `to`), `[]` per-axis indexing and `src: dst` structural mapping, aligned broadcasting, contraction and concatenation ops, `apply` / `via` ecosystem bridges, an end-to-end 5D GQA example, and a public API quick reference.
 - [Compilation, Autograd, and Caveats](docs/en/compile-and-caveats.md): Best practices for `torch.compile(fullgraph=True, dynamic=True)`, autograd and performance trade-offs, API constraints, and common pitfalls.

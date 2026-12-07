@@ -6,7 +6,7 @@ from torch._dynamo.testing import CompileCounterWithBackend
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, Axis, NamedTensor, ax, bind, cat, contract, skip, where, with_axes
+from simpler_torch import Axes, Axis, NamedTensor, ax, bind, cat, contract, skip, where
 from simpler_torch.axis import _AXIS_POOL
 
 N_BATCH, N_NEW, N_CACHE, N_EMBED, N_HEADS = 2, 5, 3, 16, 4
@@ -275,170 +275,34 @@ def test_compile_fullgraph_dynamic_multi_axis_crossing_negative_slice_bounds() -
                 assert comp.tolist() == expected_rows
 
 
-def test_compile_fullgraph_with_axes_function_and_module() -> None:
-    torch._dynamo.reset()
-
-    @with_axes
-    def split_and_project(
-        x_raw: torch.Tensor,
-        w_raw: torch.Tensor,
-        *,
-        B: Axis = ax,
-        L: Axis = ax,
-        E: Axis = ax,
-        H: Axis = ax,
-        D: Axis = ax,
-        Out: Axis = ax,
-    ) -> torch.Tensor:
-        x = bind(x_raw, B, L, E)[E: {H: 2, D: -1}]
-        y = contract(x, (w_raw, [D, Out]), over=D)
-        return y.tensor(B, L, H, Out)
-
-    counter_fn = CompileCounterWithBackend("aot_eager")
-    compiled_fn = torch.compile(split_and_project, fullgraph=True, dynamic=True, backend=counter_fn)
-    for b_len, l_len in ((2, 5), (4, 7)):
-        x = torch.randn(b_len, l_len, 8, requires_grad=True)
-        w = torch.randn(4, 6, requires_grad=True)
-        out_eager, grads_eager = forward_and_grads(split_and_project, [x, w])
-        out_comp, grads_comp = forward_and_grads(compiled_fn, [x, w])
-        assert out_comp.shape == (b_len, l_len, 2, 6)
-        assert torch.allclose(out_comp, out_eager, atol=1e-6)
-        for g_comp, g_eager in zip(grads_comp, grads_eager):
-            assert torch.allclose(g_comp, g_eager, atol=1e-6)
-    assert counter_fn.frame_count == 1
-
-    class WithAxesModule(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.ln = nn.LayerNorm(8)
-            self.fc = nn.Linear(8, 8)
-
-        @with_axes
-        def forward(
-            self,
-            x_raw: torch.Tensor,
-            *,
-            B: Axis = ax,
-            L: Axis = ax,
-            E: Axis = ax,
-            H: Axis = ax,
-            D: Axis = ax,
-        ) -> torch.Tensor:
-            x = bind(x_raw, B, L, E).via(self.ln, by=E).via(self.fc, by=E)
-            return x[E: {H: 2, D: -1}].tensor(B, H, L, D)
-
-    torch._dynamo.reset()
-    model = WithAxesModule()
-    counter_mod = CompileCounterWithBackend("aot_eager")
-    compiled_mod = torch.compile(model, fullgraph=True, dynamic=True, backend=counter_mod)
-    first_frames: int | None = None
-    for b_len, l_len in ((3, 5), (5, 9), (7, 11)):
-        x = torch.randn(b_len, l_len, 8, requires_grad=True)
-        out_eager, grads_eager = forward_and_grads(model, [x])
-        out_comp, grads_comp = forward_and_grads(compiled_mod, [x])
-        if first_frames is None:
-            first_frames = counter_mod.frame_count
-        assert out_comp.shape == (b_len, 2, l_len, 4)
-        assert torch.allclose(out_comp, out_eager, atol=1e-6)
-        for g_comp, g_eager in zip(grads_comp, grads_eager):
-            assert torch.allclose(g_comp, g_eager, atol=1e-6)
-    assert counter_mod.frame_count == first_frames
-
-    torch._dynamo.reset()
-    counter_outer = CompileCounterWithBackend("aot_eager")
-
-    @with_axes
-    @torch.compile(fullgraph=True, dynamic=True, backend=counter_outer)
-    def outer_compiled(x_raw: torch.Tensor, *, B: Axis = ax, L: Axis = ax, E: Axis = ax) -> torch.Tensor:
-        return bind(x_raw, B, L, E).tensor(B, E, L)
-
-    for b_len, l_len in ((2, 5), (3, 6)):
-        x = torch.randn(b_len, l_len, 8)
-        assert torch.equal(outer_compiled(x), x.permute(0, 2, 1))
-    assert counter_outer.frame_count == 1
-
-
 def test_compile_fullgraph_ax_dynamic_attribute_access() -> None:
     torch._dynamo.reset()
     assert "DynAxE" not in _AXIS_POOL
     assert "DynAxH" not in _AXIS_POOL
     assert "DynAxD" not in _AXIS_POOL
 
-    def fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
+    def project(
+        x_raw: torch.Tensor,
+        w_raw: torch.Tensor,
+        *,
+        Out: Axis = ax.DynAxOut,
+    ) -> torch.Tensor:
         x = bind(x_raw, ax.DynAxB, ax.DynAxL, ax.DynAxE)
         heads = x[ax.DynAxE: {ax.DynAxH: 4, ax.DynAxD: -1}]
-        y = contract(heads, (w_raw, [ax.DynAxD, ax.DynAxOut]), over=ax.DynAxD)
-        return y.tensor(ax.DynAxB, ax.DynAxL, ax.DynAxH, ax.DynAxOut)
+        y = contract(heads, (w_raw, [ax.DynAxIn, Out]), over=ax.DynAxD & ax.DynAxIn)
+        return y.tensor(ax.DynAxB, ax.DynAxL, ax.DynAxH, Out)
 
     counter = CompileCounterWithBackend("aot_eager")
-    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend=counter)
+    compiled = torch.compile(project, fullgraph=True, dynamic=True, backend=counter)
     for b_len, l_len in ((2, 7), (4, 11)):
         x = torch.randn(b_len, l_len, 12, requires_grad=True)
         w = torch.randn(3, 5, requires_grad=True)
-        out_eager, grads_eager = forward_and_grads(fn, [x, w])
+        out_eager, grads_eager = forward_and_grads(project, [x, w])
         out_comp, grads_comp = forward_and_grads(compiled, [x, w])
         assert out_comp.shape == (b_len, l_len, 4, 5)
         assert torch.allclose(out_comp, out_eager, atol=1e-6)
         for g_comp, g_eager in zip(grads_comp, grads_eager):
             assert torch.allclose(g_comp, g_eager, atol=1e-6)
     assert counter.frame_count == 1
-
-
-@with_axes
-def _helper_split_and_scale(
-    x: NamedTensor,
-    *,
-    Cmp_E: Axis = ax,
-    Cmp_H: Axis = ax,
-    Cmp_D: Axis = ax,
-) -> NamedTensor:
-    return x[Cmp_E: {Cmp_H: 2, Cmp_D: -1}] * 0.5
-
-
-_GLOBAL_PAIR = Axis("Cmp_D") & Axis("Cmp_In")
-
-
-def test_compile_fullgraph_ax_before_with_axes_and_global_pair() -> None:
-    torch._dynamo.reset()
-
-    def fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
-        x = bind(x_raw, ax.Cmp_B, ax.Cmp_L, ax.Cmp_E)
-        h = _helper_split_and_scale(x)
-        # Access pair via ax first, then use pre-existing global AxisPair in the same frame.
-        _ = ax.Cmp_D & ax.Cmp_In
-        y = contract(h, (w_raw, [ax.Cmp_In, ax.Cmp_Out]), over=_GLOBAL_PAIR)
-        return y.tensor(ax.Cmp_B, ax.Cmp_L, ax.Cmp_H, ax.Cmp_Out)
-
-    counter = CompileCounterWithBackend("aot_eager")
-    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend=counter)
-    for b_len, l_len in ((2, 7), (4, 11)):
-        x = torch.randn(b_len, l_len, 8, requires_grad=True)
-        w = torch.randn(4, 5, requires_grad=True)
-        out_eager, grads_eager = forward_and_grads(fn, [x, w])
-        out_comp, grads_comp = forward_and_grads(compiled, [x, w])
-        assert out_comp.shape == (b_len, l_len, 2, 5)
-        assert torch.allclose(out_comp, out_eager, atol=1e-6)
-        for g_comp, g_eager in zip(grads_comp, grads_eager):
-            assert torch.allclose(g_comp, g_eager, atol=1e-6)
-    assert counter.frame_count == 1
-
-    # Fresh axes created and paired inside compiled frame must not invalidate guards
-    # and must keep identity with subsequent eager Axis calls.
-    torch._dynamo.reset()
-    assert "FreshPairA" not in _AXIS_POOL
-    assert "FreshPairB" not in _AXIS_POOL
-
-    def fresh_pair_fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
-        x = bind(x_raw, ax.FreshPairBatch, ax.FreshPairA)
-        y = contract(x, (w_raw, [ax.FreshPairB, ax.FreshPairOut]), over=ax.FreshPairA & ax.FreshPairB)
-        return y.tensor(ax.FreshPairBatch, ax.FreshPairOut)
-
-    counter_fresh = CompileCounterWithBackend("aot_eager")
-    compiled_fresh = torch.compile(fresh_pair_fn, fullgraph=True, dynamic=True, backend=counter_fresh)
-    for b_len in (2, 5):
-        x = torch.randn(b_len, 4)
-        w = torch.randn(4, 3)
-        assert torch.allclose(compiled_fresh(x, w), x @ w, atol=1e-6)
-    assert counter_fresh.frame_count == 1
-    assert Axis("FreshPairA") is ax.FreshPairA
-    assert (Axis("FreshPairA") & Axis("FreshPairB")) is (ax.FreshPairA & ax.FreshPairB)
+    assert Axis("DynAxE") is ax.DynAxE
+    assert (Axis("DynAxD") & Axis("DynAxIn")) is (ax.DynAxD & ax.DynAxIn)

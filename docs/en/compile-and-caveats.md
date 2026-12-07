@@ -24,7 +24,7 @@ def forward_fn(x_raw: torch.Tensor, w_raw: torch.Tensor) -> torch.Tensor:
 compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 ```
 
-### Local `Axis` and `Axes` Declarations Inside Compiled Functions
+### Local `Axis`, `Axes`, and `ax` Usage Inside Compiled Functions
 `Axis` and `AxisPair` are globally interned by name and constant-folded during tracing. Writing `B, L, E = storch.Axes("B L E")` or accessing `ax.B` inside a compiled function neither causes graph breaks nor triggers recompilation.
 
 ### Fullgraph Capture vs. Cross-Shape Graph Reuse
@@ -45,11 +45,12 @@ Under `torch.compile(..., fullgraph=True, dynamic=True)`, `NamedTensor.__getitem
 ## 3. API Constraints and Common Pitfalls
 
 ### Shared Axis Names Refuse Size-`1` Implicit Broadcasting
-In binary operations, `where`, and free-axis alignment in `contract`, shared axis names must have identical lengths: `1` vs `1` is valid, `1` vs `N > 1` raises `ValueError`, and an axis present on only one side broadcasts automatically. To broadcast along a dimension, ensure that only one operand holds that axis (e.g., eliminate it via single-point indexing `ax[0]` or reduction, or distinguish the two dimensions with different `Axis` names).
+In binary operations, `where`, and free-axis alignment in `contract`, shared axis names must have identical lengths: `1` vs `1` is valid, `1` vs `N > 1` raises `ValueError`, and an axis present on only one side broadcasts automatically. To broadcast along a dimension, ensure that only one operand holds that axis (e.g., eliminate it via single-point indexing `A[0]` or reduction, or distinguish the two dimensions with different `Axis` names).
 
-### `Axis` / `Axes` Naming and Reserved Names
+### `Axis` / `Axes` / `ax` Naming and Reserved Names
 - Each individual axis name must satisfy `name.isidentifier()`—it cannot contain spaces, hyphens, or leading digits (whitespace inside `Axes(...)` strings acts as the name separator).
 - A single `Axes(...)` call cannot contain duplicate names, nor names colliding with `Axes` attributes or `Sequence` methods (such as `_axes`, `count`, `index`).
+- `ax.<name>` skips `__xxx__` dunder attributes and requires a valid identifier; `ax` itself is immutable (invalid attribute reads, assignments, or deletions raise `AttributeError`).
 
 ### Prohibited Arguments and Constraints in `apply`
 - Passing `keepdim`, `dim`, `dims`, or `axis` as keyword arguments to `x.apply(fn, ...)` raises `ValueError`; after a reduction, rely on automatic missing-axis broadcasting to combine with the original tensor.

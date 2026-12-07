@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import math
 import operator
-from typing import Any, TypeGuard, overload
+from typing import Any, TypeGuard, cast, overload
 
 import torch
 
@@ -18,14 +18,9 @@ _SCALAR = (int, float, bool)
 
 
 def _parse_axes(axes: tuple[Axis | Sequence[Axis], ...]) -> list[Axis]:
-    if len(axes) == 1 and isinstance(axes[0], Sequence) and not isinstance(axes[0], (str, bytes)):
-        resolved: list[Any] = list(axes[0])
-    else:
-        resolved = list(axes)
-    for axis in resolved:
-        if not isinstance(axis, Axis):
-            raise TypeError(f"axis must be Axis, got {axis!r}")
-    return resolved
+    if len(axes) == 1 and not isinstance(axes[0], Axis):
+        return list(axes[0])
+    return list(cast(tuple[Axis, ...], axes))
 
 
 def _as_axis_list(axes: Axis | Sequence[Axis]) -> list[Axis]:

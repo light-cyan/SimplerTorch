@@ -8,11 +8,10 @@ Requirement reference: design/named-tensor-design.md
 import math
 
 import torch
-from torch._dynamo.testing import CompileCounterWithBackend
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, Axis, NamedTensor, ax, bind, cat, contract, stack, unbind, where, with_axes
+from simpler_torch import Axes, Axis, NamedTensor, ax, bind, cat, contract, stack, unbind, where
 
 
 def test_design_doc_comprehensive_example() -> None:
@@ -151,61 +150,23 @@ def test_design_doc_mlp_via_autograd_and_dynamic_compile() -> None:
             assert torch.allclose(g_c, g_n, atol=1e-11)
 
 
-@with_axes
-def _split_and_scale(
-    x: NamedTensor,
-    n_heads: int,
-    *,
-    Cmp_E: Axis = ax,
-    Cmp_H: Axis = ax,
-    Cmp_D: Axis = ax,
-) -> NamedTensor:
-    return x[Cmp_E: {Cmp_H: n_heads, Cmp_D: -1}] / math.sqrt(x.shape[Cmp_E] // n_heads)
-
-
-class _WithAxesCompileBlock(nn.Module):
-    def __init__(self, d_model: int) -> None:
-        super().__init__()
-        self.proj = nn.Linear(d_model, d_model, dtype=torch.float64)
-
-    @with_axes
-    def forward(
-        self,
-        x_raw: torch.Tensor,
-        *,
-        Cmp_B: Axis = ax,
-        Cmp_L: Axis = ax,
-        Cmp_H: Axis = ax,
-        Cmp_D: Axis = ax,
-    ) -> torch.Tensor:
-        # Mix ax.<name> dynamic access with @with_axes keyword-only bound axes.
-        x = bind(x_raw, Cmp_B, Cmp_L, ax.Cmp_E)
-        h = x.via(self.proj, by=ax.Cmp_E)
-        heads = _split_and_scale(h, 2)
-        merged = heads[(Cmp_H, Cmp_D): ax.Cmp_E]
-        return (x + merged).tensor(Cmp_B, Cmp_L, ax.Cmp_E)
-
-
-def test_ax_and_with_axes_autograd_and_dynamic_fullgraph_compile() -> None:
-    """Requirement: ax.<name> and @with_axes compile with fullgraph=True, dynamic=True (single frame) and preserve gradients."""
+def test_ax_singleton_in_fullgraph_dynamic_compile() -> None:
+    """Requirement: ax attribute access and default arguments constant-fold under torch.compile(fullgraph=True, dynamic=True)."""
     torch._dynamo.reset()
-    torch.manual_seed(17)
-    block = _WithAxesCompileBlock(8)
-    counter = CompileCounterWithBackend("aot_eager")
-    compiled = torch.compile(block, fullgraph=True, dynamic=True, backend=counter)
-    params = list(block.parameters())
 
-    for b_sz, l_sz in ((2, 4), (3, 7)):
-        x_in = torch.randn(b_sz, l_sz, 8, dtype=torch.float64, requires_grad=True)
-        out_native = x_in + block.proj(x_in) / math.sqrt(4)
-        grads_native = torch.autograd.grad(out_native.square().sum(), [x_in, *params])
+    def fn(raw: torch.Tensor, *, e_ax: Axis = ax.Acc_Cmp_E) -> torch.Tensor:
+        x = bind(raw, ax.Acc_Cmp_B, ax.Acc_Cmp_L, e_ax)
+        heads = x[e_ax: {ax.Acc_Cmp_H: 4, ax.Acc_Cmp_D: -1}]
+        return heads.apply(torch.sum, on=ax.Acc_Cmp_D).tensor(ax.Acc_Cmp_B, ax.Acc_Cmp_H, ax.Acc_Cmp_L)
+
+    compiled = torch.compile(fn, fullgraph=True, dynamic=True, backend="aot_eager")
+    for b_sz, l_sz in ((2, 3), (3, 5)):
+        x_in = torch.randn(b_sz, l_sz, 12, dtype=torch.float64, requires_grad=True)
+        out_eager = fn(x_in)
+        grad_eager, = torch.autograd.grad(out_eager.square().sum(), (x_in,))
 
         out_comp = compiled(x_in)
-        grads_comp = torch.autograd.grad(out_comp.square().sum(), [x_in, *params])
+        grad_comp, = torch.autograd.grad(out_comp.square().sum(), (x_in,))
 
-        assert out_comp.shape == (b_sz, l_sz, 8)
-        assert torch.allclose(out_comp, out_native, atol=1e-11)
-        for g_c, g_n in zip(grads_comp, grads_native):
-            assert torch.allclose(g_c, g_n, atol=1e-11)
-
-    assert counter.frame_count == 1
+        assert torch.allclose(out_comp, out_eager, atol=1e-11)
+        assert torch.allclose(grad_comp, grad_eager, atol=1e-11)

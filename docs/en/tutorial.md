@@ -5,26 +5,25 @@ This tutorial walks through `simpler-torch` from core concepts to an end-to-end 
 
 
 ## 1. Declaring Axes Across Scopes
-In `simpler-torch`, every tensor dimension is uniquely identified by an immutable `Axis` object. `Axis` instances are globally interned by name, so axes with the same name declared in different functions, classes, or modules are automatically identical without passing axis objects around:
+In `simpler-torch`, every tensor dimension is uniquely identified by an immutable `Axis` object. `Axis` instances are globally interned by name, so the same axis name refers to the exact same object across functions, classes, and modules without passing axis objects around:
 
 ```python
 import simpler_torch as storch
+from simpler_torch import ax
 
-# Single declaration (name must be a valid Python identifier)
-B = storch.Axis("B")
-
-# Batch declaration: accepts whitespace-separated strings, multiple arguments, or both
-L, S, H, D, E = storch.Axes("L S H D E")
-assert storch.Axis("B") is B
-```
-
-`Axes` implements both `Sequence[Axis]` and an attribute namespace, supporting unpacking, indexing, slicing, `len()`, and attribute access:
-
-```python
-ax = storch.Axes("B L", "E")
+# 1. String-free shorthand: ax.<name> is equivalent to storch.Axis("<name>")
 assert ax.B is storch.Axis("B")
-assert len(ax) == 3 and ax[:2] == (ax.B, ax.L)
+
+# 2. Batch declaration: accepts whitespace-separated strings, multiple arguments, or both
+L, S, H, D = storch.Axes("L S", "H", "D")
+assert L is storch.Axis("L") is ax.L
+
+# 3. Axes implements Sequence[Axis] and an attribute namespace (indexing, slicing, len(), and attributes)
+dims = storch.Axes("B L E")
+assert len(dims) == 3 and dims[:2] == (dims.B, dims.L)
 ```
+
+Axis names must be valid Python identifiers; `ax.<name>` skips `__xxx__` dunder attributes (raising `AttributeError`) and is convenient when writing expressions or default function arguments without unpacking names upfront.
 
 
 ## 2. Boundary Ordering: Binding, Metadata, and Export
@@ -78,11 +77,11 @@ One rule of thumb covers everything: **use `over=` / `on=` when order does not m
 `NamedTensor.__getitem__` unifies single-tensor local indexing and structural reshaping in a single `[]` expression: unmentioned axes remain untouched, the order of comma-separated entries does not matter, no source axis may be specified more than once in the same call, and the output cannot contain duplicate axis names.
 
 ### Per-Axis Indexing: Slicing and Single-Point Elimination
-- **Per-axis slice `ax[s]`**: Supports arbitrary positive and negative steps (e.g., `x[L[:4]]`, `x[L[6:1:-2]]`) while preserving the axis name.
-- **Single-point elimination `ax[i]`**: Indexes by a positive or negative integer (e.g., `x[B[0]]`, `x[L[-1]]`) and removes `ax` from the resulting axis set.
+- **Per-axis slice `A[s]`**: Supports arbitrary positive and negative steps (e.g., `x[L[:4]]`, `x[L[6:1:-2]]`) while preserving the axis name.
+- **Single-point elimination `A[i]`**: Indexes by a positive or negative integer (e.g., `x[B[0]]`, `x[L[-1]]`) and removes `A` from the resulting axis set.
 
 ### Renaming, Splitting, and Merging Axes
-In `simpler-torch`, structural transforms—renaming, splitting, merging, and local regrouping—are unified under the `x[src: dst]` mapping syntax (step is not accepted; tensors with size-`0` axes are supported): the left side `src` specifies the source axes (a single `Axis`, a sliced `ax[s]`, or a non-empty ordered sequence such as `(H, D)` or `(H[:2], D)`; single-point elimination `ax[i]` is not allowed on the left side), and the right side `dst` specifies the target axes (a single `Axis` or a non-empty ordered size mapping `Mapping[Axis, int]` such as `{H: 4, D: -1}`, with at most one `-1` for automatic size inference):
+In `simpler-torch`, structural transforms—renaming, splitting, merging, and local regrouping—are unified under the `x[src: dst]` mapping syntax (step is not accepted; tensors with size-`0` axes are supported): the left side `src` specifies the source axes (a single `Axis`, a sliced `A[s]`, or a non-empty ordered sequence such as `(H, D)` or `(H[:2], D)`; single-point elimination `A[i]` is not allowed on the left side), and the right side `dst` specifies the target axes (a single `Axis` or a non-empty ordered size mapping `Mapping[Axis, int]` such as `{H: 4, D: -1}`, with at most one `-1` for automatic size inference):
 
 | Transform | Example | Semantics |
 | :--- | :--- | :--- |
@@ -310,7 +309,8 @@ In this 5D setup, `Q` holds `{B, L, H_kv, G, D}` while `K` and `V` hold `{B, S, 
 | :--- | :--- |
 | `Axis(name)` | Create or retrieve a globally interned immutable axis descriptor (`name` must be a valid Python identifier) |
 | `Axes(*names)` | Batch-declare an axis namespace (whitespace-separated), supporting attribute access and `Sequence[Axis]` operations |
-| `AxisIndex(axis, index)` | Per-axis subscript descriptor produced by `ax[index]` for `NamedTensor.__getitem__` |
+| `ax` | String-free shorthand for `Axis(name)`: `ax.B` is equivalent to `Axis("B")` (skips `__xxx__` dunder attributes) |
+| `AxisIndex(axis, index)` | Per-axis subscript descriptor produced by `axis[index]` for `NamedTensor.__getitem__` |
 | `AxisPair(*items)` | Cross-operand pairing descriptor built via `&`, aligned positionally with `*operands` |
 | `skip` | Placeholder constant in `AxisPair` marking an operand position that does not participate in that contraction pair |
 | `NamedTensor(tensor, *axes)` | Tensor wrapper with named axes (accepts variadic `Axis` or a single `Sequence[Axis]`) |

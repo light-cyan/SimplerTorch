@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 import copy
-import functools
 import io
 import pickle
 import sys
@@ -8,11 +7,8 @@ import threading
 
 import pytest
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
-from simpler_torch import Axes, Axis, AxisIndex, AxisPair, NamedTensor, ax, bind, cat, contract, skip, stack, unbind, with_axes
-from simpler_torch.axis import _AXIS_POOL, _intern_axis_trace, _intern_pair_trace
+from simpler_torch import Axes, Axis, AxisIndex, AxisPair, NamedTensor, ax, bind, skip
 
 
 def _declare_b() -> Axis:
@@ -148,44 +144,6 @@ def test_axis_and_pair_thread_safe_interning() -> None:
                 errors.append(exc)
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-    finally:
-        sys.setswitchinterval(old_interval)
-
-    assert not errors
-    assert len(results[0]) == len(results[1]) == n
-    assert len(pair_results[0]) == len(pair_results[1]) == n // 2
-    assert all(a is b for a, b in zip(results[0], results[1], strict=True))
-    assert all(p is q for p, q in zip(pair_results[0], pair_results[1], strict=True))
-
-
-def test_axis_and_pair_eager_trace_concurrent_interning() -> None:
-    n = 1000
-    names = [f"_thr_dual_ax_{i}" for i in range(n)]
-    pair_names = [(names[i], names[i + 1]) for i in range(0, n, 2)]
-    barrier = threading.Barrier(2)
-    results: list[list[Axis]] = [[], []]
-    pair_results: list[list[AxisPair]] = [[], []]
-    errors: list[BaseException] = []
-    old_interval = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        def worker(use_trace: bool) -> None:
-            slot = int(use_trace)
-            try:
-                barrier.wait()
-                results[slot] = [_intern_axis_trace(name) if use_trace else Axis(name) for name in names]
-                barrier.wait()
-                pair_results[slot] = [
-                    _intern_pair_trace(pn) if use_trace else (Axis(pn[0]) & Axis(pn[1])) for pn in pair_names
-                ]
-            except BaseException as exc:
-                errors.append(exc)
-
-        threads = [threading.Thread(target=worker, args=(use_trace,)) for use_trace in (False, True)]
         for t in threads:
             t.start()
         for t in threads:
@@ -576,11 +534,12 @@ def test_ax_singleton_dynamic_access_immutability_and_roundtrip() -> None:
     assert ax.E is E
     assert ax.C_in is Axis("C_in")
     assert ax.L_pred is Axis("L_pred")
+    assert ax.ax is Axis("ax") and ax.ax is not ax
     assert repr(ax) == "ax"
     assert not isinstance(ax, Axis)
     assert not hasattr(ax, "__dict__")
 
-    for bad_attr in ("__wrapped__", "__iter__", "__getitem__", "__test__", "1B", "B-1", "B L", "B.L", ""):
+    for bad_attr in ("__wrapped__", "__iter__", "__getitem__", "__test__", "__", "1B", "B-1", "B L", "B.L", ""):
         assert not hasattr(ax, bad_attr)
         assert getattr(ax, bad_attr, None) is None
         with pytest.raises(AttributeError):
@@ -595,204 +554,10 @@ def test_ax_singleton_dynamic_access_immutability_and_roundtrip() -> None:
     assert copy.deepcopy(ax) is ax
     assert pickle.loads(pickle.dumps(ax)) is ax
 
+    def split_heads(x: NamedTensor, n_heads: int, *, E: Axis = ax.E, H: Axis = ax.H, D: Axis = ax.D) -> NamedTensor:
+        return x[E: {H: n_heads, D: -1}]
 
-def test_with_axes_inplace_binding_descriptors_and_wrapped_chains() -> None:
-    B, E, H, D, Out = Axes("B E H D Out")
-
-    def raw_split(
-        x: NamedTensor,
-        n_heads: int,
-        *,
-        E: Axis = ax,
-        H: Axis = ax,
-        D: Axis = ax,
-        keep: Axis = Out,
-        scale: float = 1.0,
-    ) -> tuple[NamedTensor, Axis, float]:
-        return x[E: {H: n_heads, D: -1}], keep, scale
-
-    decorated = with_axes(raw_split)
-    assert decorated is raw_split
-    assert raw_split.__kwdefaults__ == {"E": E, "H": H, "D": D, "keep": Out, "scale": 1.0}
-
-    t = bind(torch.randn(2, 8), B, E)
-    out, kept, scale = decorated(t, 2)
-    assert out.shape == {B: 2, H: 2, D: 4}
-    assert kept is Out and scale == 1.0
-    assert decorated(t, 2, H=Out)[0].shape == {B: 2, Out: 2, D: 4}
-
-    class Block:
-        @with_axes
-        def inst(self, x: NamedTensor, *, E: Axis = ax, H: Axis = ax, D: Axis = ax) -> NamedTensor:
-            return x[E: {H: 2, D: -1}]
-
-        @with_axes
-        @staticmethod
-        def stat_outer(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-            return x[E:Out]
-
-        @staticmethod
-        @with_axes
-        def stat_inner(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-            return x[E:Out]
-
-        @with_axes
-        @classmethod
-        def cls_outer(cls, x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> tuple[type, NamedTensor]:
-            return cls, x[E:Out]
-
-        @classmethod
-        @with_axes
-        def cls_inner(cls, x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> tuple[type, NamedTensor]:
-            return cls, x[E:Out]
-
-        @with_axes
-        @staticmethod
-        @torch.no_grad()
-        def stat_nograd(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-            return x[E:Out]
-
-    blk = Block()
-    assert blk.inst(t).shape == {B: 2, H: 2, D: 4}
-    assert Block.stat_outer(t).shape == {B: 2, Out: 8}
-    assert Block.stat_inner(t).shape == {B: 2, Out: 8}
-    assert Block.cls_outer(t)[0] is Block and Block.cls_outer(t)[1].shape == {B: 2, Out: 8}
-    assert Block.cls_inner(t)[0] is Block and Block.cls_inner(t)[1].shape == {B: 2, Out: 8}
-    assert Block.stat_nograd(t).shape == {B: 2, Out: 8}
-
-    @with_axes
-    @torch.no_grad()
-    def nograd_outer(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-        return x[E:Out]
-
-    @torch.no_grad()
-    @with_axes
-    def nograd_inner(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-        return x[E:Out]
-
-    class CallableWrapper:
-        def __init__(self, fn: object) -> None:
-            self.__wrapped__ = fn
-
-        def __call__(self, *args: object, **kwargs: object) -> object:
-            return self.__wrapped__(*args, **kwargs)  # type: ignore[operator]
-
-    def custom_wrap(fn: object) -> CallableWrapper:
-        return CallableWrapper(fn)
-
-    @with_axes
-    @custom_wrap
-    def custom_wrapped(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-        return x[E:Out]
-
-    def passthrough(fn: object) -> object:
-        @functools.wraps(fn)  # type: ignore[arg-type]
-        def inner(*args: object, **kwargs: object) -> object:
-            return fn(*args, **kwargs)  # type: ignore[operator]
-
-        return inner
-
-    @with_axes
-    @passthrough
-    def wraps_outer(x: NamedTensor, *, E: Axis = ax, Out: Axis = ax) -> NamedTensor:
-        return x[E:Out]
-
-    assert nograd_outer(t).shape == {B: 2, Out: 8}
-    assert nograd_inner(t).shape == {B: 2, Out: 8}
-    assert custom_wrapped(t).shape == {B: 2, Out: 8}  # type: ignore[union-attr]
-    assert wraps_outer(t).shape == {B: 2, Out: 8}  # type: ignore[operator]
-
-
-def test_with_axes_validation_errors() -> None:
-    with pytest.raises(ValueError, match="keyword-only"):
-        @with_axes
-        def bad_pos(x: NamedTensor, E: Axis = ax) -> NamedTensor:
-            return x
-
-    with pytest.raises(ValueError, match="keyword-only"):
-        @with_axes
-        @staticmethod
-        def bad_static(x: NamedTensor, E: Axis = ax) -> NamedTensor:
-            return x
-
-    with pytest.raises(ValueError, match="keyword-only"):
-        @with_axes
-        @torch.no_grad()
-        def bad_wrapped(x: NamedTensor, E: Axis = ax) -> NamedTensor:
-            return x
-
-    class NotAFunction:
-        pass
-
-    for bad_target in (NotAFunction, 123, ax, len):
-        with pytest.raises(TypeError):
-            with_axes(bad_target)  # type: ignore[arg-type]
-
-
-def test_forgotten_with_axes_sentinel_rejected_across_apis() -> None:
-    B, L, E = Axes("B L E")
-    raw1 = torch.randn(4)
-    raw2 = torch.randn(2, 4)
-    x = bind(raw2, B, E)
-    y = bind(raw2, B, E)
-
-    def forgot_decorator(t: torch.Tensor, *, E: Axis = ax) -> NamedTensor:
-        return bind(t, E)
-
-    with pytest.raises(TypeError, match="ax"):
-        forgot_decorator(raw1)
-    with pytest.raises(TypeError, match="ax"):
-        bind(raw2, B, ax)
-    with pytest.raises(TypeError, match="ax"):
-        NamedTensor(raw2, [B, ax])
-    with pytest.raises(TypeError, match="ax"):
-        x.tensor(ax)
-    with pytest.raises(TypeError, match="ax"):
-        x.tensor(B, ax)
-    with pytest.raises(TypeError):
-        bind(raw2, "BE")  # type: ignore[arg-type]
-
-    pool_had_name = "name" in _AXIS_POOL
-    with pytest.raises(TypeError, match="ax"):
-        AxisPair(B, ax)
-    assert ("name" in _AXIS_POOL) == pool_had_name
-    assert all(isinstance(k, str) for k in _AXIS_POOL)
-
-    with pytest.raises(TypeError):
-        _ = ax & B
-    with pytest.raises(TypeError):
-        _ = B & ax
-    with pytest.raises(TypeError):
-        _ = ax[0]  # type: ignore[index]
-    with pytest.raises(TypeError, match="ax"):
-        _ = x[ax:L]
-    with pytest.raises(TypeError, match="ax"):
-        _ = x[E:ax]
-    with pytest.raises(TypeError, match="ax"):
-        _ = x[E:{ax: 2, L: -1}]
-
-    with pytest.raises(TypeError):
-        x.via(nn.Linear(4, 4), by=ax)
-    with pytest.raises(TypeError):
-        x.via(nn.Linear(4, 4), by=E, to=ax)
-    with pytest.raises(TypeError, match="ax"):
-        x.via(nn.Linear(4, 4), by=E, to=[ax])
-
-    with pytest.raises(TypeError):
-        x.apply(F.softmax, on=ax)
-    with pytest.raises(TypeError, match="ax"):
-        x.apply(F.softmax, on=E, to=ax)
-    with pytest.raises(TypeError, match="ax"):
-        cat(x, y, on=E, to=ax)
-    with pytest.raises(TypeError, match="ax"):
-        stack(x, y, to=ax)
-    with pytest.raises(TypeError):
-        contract(x, y, over=ax)
-    with pytest.raises(TypeError, match="ax"):
-        contract(x, y, over=[ax])
-    with pytest.raises(ValueError):
-        x.unbind(ax)
-    with pytest.raises(ValueError):
-        unbind(x, ax)
-    with pytest.raises(ValueError):
-        cat(x, y, on=ax)
+    t = bind(torch.randn(2, 3, 8), ax.B, ax.L, ax.E)
+    heads = split_heads(t, 2)
+    assert heads.shape == {B: 2, L: 3, ax.H: 2, ax.D: 4}
+    assert torch.equal(heads.tensor(B, L, ax.H, ax.D), t.tensor(B, L, E).reshape(2, 3, 2, 4))
