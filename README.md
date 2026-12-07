@@ -63,8 +63,6 @@ causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(6), S)
 masked = storch.where(causal, centered, 0.0).tensor(B, L, S)
 ```
 
-For `split` / `merge` reshaping, cross-name contractions, and a full 5D Grouped-Query Attention + KV Cache example, see the [Tutorial](docs/en/tutorial.md).
-
 
 ## Requirements and Installation
 - Python `>=3.12`
@@ -78,5 +76,5 @@ uv add simpler-torch
 
 
 ## Documentation
-- [Tutorial](docs/en/tutorial.md): Complete guide covering `Axis` / `Axes`, the four-keyword syntax (`over` / `on` / `by` / `to`), `[]` per-axis transforms, aligned broadcasting, contraction and structural ops, `apply` / `via` ecosystem bridges, an end-to-end 5D GQA example, and a public API quick reference.
+- [Tutorial](docs/en/tutorial.md): Complete guide covering `Axis` / `Axes`, the four-keyword syntax (`over` / `on` / `by` / `to`), `[]` per-axis indexing and `src: dst` structural mapping, aligned broadcasting, contraction and concatenation ops, `apply` / `via` ecosystem bridges, an end-to-end 5D GQA example, and a public API quick reference.
 - [Compilation, Autograd, and Caveats](docs/en/compile-and-caveats.md): Best practices for `torch.compile(fullgraph=True, dynamic=True)`, autograd and performance trade-offs, API constraints, and common pitfalls.

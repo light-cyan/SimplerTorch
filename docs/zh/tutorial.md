@@ -67,31 +67,50 @@ raw_lbe = x.tensor(L, B, E)   # shape: (6, 2, 32)
 | 关键字 | 语义 | 参数形态 | 适用接口 |
 | :--- | :--- | :--- | :--- |
 | `over=` | 跨操作数求和缩并并消去的指标集 | 无序集合项：`Axis`、按操作数位置对应的 `AxisPair` 或任意 `Iterable` | `contract` |
-| `on=` | 在现有轴上执行变换、归约、拼接、拆解或单轴拆分 | `apply`：`Axis` 或无序 `Iterable[Axis]`；`cat`：`Axis` 或按操作数位置对应的 `AxisPair`；`unbind`/`split`：单个 `Axis` | `apply`、`cat`、`unbind`、`split` |
-| `by=` | 依赖内存排列先后次序的源维度序列 | 有序（`Axis` 或 `Sequence[Axis]`） | `merge`、`via` |
-| `to=` | 绑定新生成、拆分、合并或换绑后的输出维度 | 目标轴名、有序序列或长度映射 | `cat`、`stack`、`merge`、`split`、`apply`、`via` |
+| `on=` | 在现有轴上执行变换、归约、拼接或拆解 | `apply`：`Axis` 或无序 `Iterable[Axis]`；`cat`：`Axis` 或按操作数位置对应的 `AxisPair`；`unbind`：单个 `Axis` | `apply`、`cat`、`unbind` |
+| `by=` | 依赖内存排列先后次序的源维度序列 | 有序（`Axis` 或 `Sequence[Axis]`） | `via` |
+| `to=` | 绑定新生成或换绑后的输出维度 | 目标轴名或有序序列 | `cat`、`stack`、`apply`、`via` |
 
-记住一条原则即可快速上手：**不依赖排列顺序的操作用 `over=` / `on=`，依赖物理先后顺序的操作用 `by=`，决定结果轴名的操作用 `to=`**。例如，`merge(by=(H, D), to=E)` 与 `merge(by=(D, H), to=E)` 都不需要知道 `H`、`D` 在输入张量里的当前维序，但两者定义了不同的展平次序。
+记住一条原则即可快速上手：**不依赖排列顺序的操作用 `over=` / `on=`，依赖物理先后顺序的操作用 `by=`，决定结果轴名的操作用 `to=`**。例如，`via(conv, by=(C_in, H, W), to=(C_out, H, W))` 不需要知道这三个轴在输入张量里的当前维序，只需按目标模块要求的末尾槽位次序写出即可；而单张量内部的按轴索引与结构变换（改名、拆轴、合轴与局部合拆）则统一收拢在下标语法 `x[...]` 中完成。
 
 
 ## 4. 按轴下标变换 `[]`
-`NamedTensor.__getitem__` 将维度改名、对称互换、按轴切片、单点消维与切片同步改名统一在一次 `[]` 表达式中完成。未提及的维度原样保留，括号内各项书写顺序完全等价：
-1. **维度改名 `old: new`**：零拷贝换绑维度名，支持单次同时改名多个维度或直接对称互换（如 `attn[L: S, S: L]`）。
-2. **按轴切片 `ax[s]`**：支持任意正步长与负步长切片，变换后保留原轴名。
-3. **单点消维 `ax[i]`**：按正负整数下标取值，并从结果维度集合中消去 `ax`。
-4. **切片同步改名 `ax[s]: new`**：对 `ax` 切片的同时将结果轴重命名为 `new`（仅适用于切片；单点整数索引消维后无轴可改名，不可配 `:new`）。
+`NamedTensor.__getitem__` 将单张量的局部索引与结构重构统一在一次 `[]` 表达式中完成：未提及的维度原样保留，逗号分隔的各项书写顺序完全等价，单次调用中不可重复指定同一源维度，输出也不可产生重名维度。
+
+### 按轴索引：切片与单点消维
+- **按轴切片 `ax[s]`**：支持任意正步长与负步长切片（如 `x[L[:4]]`、`x[L[6:1:-2]]`），变换后保留原轴名。
+- **单点消维 `ax[i]`**：按正负整数下标取值（如 `x[B[0]]`、`x[L[-1]]`），并从结果维度集合中消去 `ax`。
+
+### 维度改名、拆轴与合轴
+在 `simpler-torch` 中，维度改名、拆轴、合轴与局部合拆等结构变换全部统一为 `x[src: dst]` 的映射写法（不接受步长位，兼容含 `0` 长度维度的张量）：冒号左侧 `src` 指定源维度（单个 `Axis`、带切片的 `ax[s]` 或非空有序序列如 `(H, D)`、`(H[:2], D)`，单点消维 `ax[i]` 不可出现在左侧）；右侧 `dst` 指定目标维度（单个 `Axis` 或非空有序长度映射 `Mapping[Axis, int]`，如 `{H: 4, D: -1}`，至多一项填 `-1` 自动推导长度）：
+
+| 变换形态 | 写法示例 | 语义说明 |
+| :--- | :--- | :--- |
+| 改名 / 互换 | `x[L: S]`、`attn[L: S, S: L]` | 零拷贝将源维度换绑为目标维度，支持同一次调用对称互换 |
+| 单维拆分 | `x[E: {H: 4, D: -1}]` | 按字典键插入次序将单维拆分为多个新维度 |
+| 多维合并 | `x[(H, D): E]` | 按 `src` 给定的先后次序将多个维度展平为单个维度 |
+| 局部合拆 | `x[(H, D): {G: 2, D_out: -1}]` | 先按 `src` 次序展平，再按 `dst` 键次序拆分为新维度 |
+
+由于按轴索引与 `src: dst` 映射相互正交，切片、改名、拆分、合并与单点消维可以在同一次 `[]` 中自由组合：
 
 ```python
-B, L, S, E, L_in, L_tgt = storch.Axes("B L S E L_in L_tgt")
+B, L, S, E, H, D, G, D_out, L_in, L_tgt = storch.Axes("B L S E H D G D_out L_in L_tgt")
 x = storch.bind(torch.randn(2, 8, 32), B, L, E)
 attn = storch.bind(torch.randn(2, 6, 10), B, L, S)
 
-x_kv = x[L: S]                   # 改名 -> {B: 2, S: 8, E: 32}
-attn_t = attn[L: S, S: L]        # 对称互换 -> {B: 2, S: 6, L: 10}
-sub = x[L[:4], B[0]]             # 切片 + 单点消维 -> {L: 4, E: 32}
-rev = x[L[6:1:-2]]               # 负步长切片 -> {B: 2, L: 3, E: 32}
-x_in = x[L[:-1]: L_in]           # 自回归移位切片并改名 -> {B: 2, L_in: 7, E: 32}
-x_tgt = x[L[1:]: L_tgt]          # 自回归目标切片并改名 -> {B: 2, L_tgt: 7, E: 32}
+# 1. 基础索引与结构映射
+x_kv = x[L: S]                                              # 改名 -> {B: 2, S: 8, E: 32}
+attn_t = attn[L: S, S: L]                                   # 对称互换 -> {B: 2, S: 6, L: 10}
+rev = x[L[6:1:-2]]                                          # 负步长切片 -> {B: 2, L: 3, E: 32}
+heads = x[E: {H: 4, D: -1}]                                 # 单维拆分 -> {B: 2, L: 8, H: 4, D: 8}
+merged = heads[(H, D): E]                                   # 多维合并 -> {B: 2, L: 8, E: 32}
+regrouped = heads[(H, D): {G: 2, D_out: -1}]                # 局部合拆 -> {B: 2, L: 8, G: 2, D_out: 16}
+
+# 2. 正交组合：单点消维、切片改名以及同一次 [] 全量组合
+sub = x[L[:4], B[0]]                                        # 切片 + 单点消维 -> {L: 4, E: 32}
+x_in = x[L[:-1]: L_in]                                      # 切片并改名 -> {B: 2, L_in: 7, E: 32}
+x_tgt = x[L[1:]: L_tgt]                                     # 切片并改名 -> {B: 2, L_tgt: 7, E: 32}
+full = heads[B[0], L[:4]: S, (H[:2], D): {G: 2, D_out: -1}] # 单点消维 + 切片改名 + 切片合拆 -> {S: 4, G: 2, D_out: 8}
 ```
 
 
@@ -122,7 +141,7 @@ centered = scores - scores.apply(torch.mean, on=S)
 ```
 
 
-## 6. 缩并、结构变换与条件选择
+## 6. 缩并、拼接与条件选择
 
 ### `contract`：同名缩并与异名配对缩并
 `storch.contract(*operands, over=...)` 基于 `torch.einsum` 执行张量乘积求和，`over` 为必填关键字参数：
@@ -163,17 +182,6 @@ a_back, b_back = storch.unbind(stacked, on=T)
 part1 = storch.bind(torch.randn(2, 3, 8), B, L_a, D)
 part2 = storch.bind(torch.randn(2, 5, 8), B, L_b, D)
 joined = storch.cat(part1, part2, on=L_a & L_b, to=L)   # {B: 2, L: 8, D: 8}
-```
-
-### `merge` 与 `split`
-- `x.merge(by=..., to=...)`：严格按照 `by` 指定的有序维度序列将多个轴聚拢并展平为单个维度 `to`。
-- `x.split(on=..., to=...)`：严格按照有序映射 `to={H: 4, D: -1}` 将单个维度 `on` 拆分为多个新维度，至多允许一项传 `-1` 自动推导长度。
-
-```python
-B, L, E, H, D = storch.Axes("B L E H D")
-x = storch.bind(torch.randn(2, 6, 32), B, L, E)
-multi_head = x.split(on=E, to={H: 4, D: -1})       # {B: 2, L: 6, H: 4, D: 8}
-merged = multi_head.merge(by=(H, D), to=E)         # {B: 2, L: 6, E: 32}
 ```
 
 ### `where`：按名对齐条件选择
@@ -270,9 +278,9 @@ def attention_step_gqa(
     x = storch.bind(x_raw, B, L, E)
     x_kv = x[L: S]
 
-    Q = storch.contract(x, (w_q, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, G: 4, D: -1})
-    K_new = storch.contract(x_kv, (w_k, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
-    V_new = storch.contract(x_kv, (w_v, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
+    Q = storch.contract(x, (w_q, [In, Out]), over=E & In)[Out: {H_kv: 2, G: 4, D: -1}]
+    K_new = storch.contract(x_kv, (w_k, [In, Out]), over=E & In)[Out: {H_kv: 2, D: -1}]
+    V_new = storch.contract(x_kv, (w_v, [In, Out]), over=E & In)[Out: {H_kv: 2, D: -1}]
 
     K = storch.cat((k_cache_raw, [B, S, H_kv, D]), K_new, on=S)
     V = storch.cat((v_cache_raw, [B, S, H_kv, D]), V_new, on=S)
@@ -286,7 +294,7 @@ def attention_step_gqa(
     scores = storch.where(q_pos >= k_pos, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
 
-    out = storch.contract(attn, V, over=S).merge(by=(H_kv, G, D), to=E)
+    out = storch.contract(attn, V, over=S)[(H_kv, G, D): E]
     return mlp(out).tensor(B, L, E)
 ```
 
@@ -321,9 +329,7 @@ def attention_step_gqa(
 | `.ndim` / `.dtype` / `.device` | 返回底层 `torch.Tensor` 的阶数、数据类型与设备 |
 | `.item()` / `bool(x)` | 单元素张量提取 Python 标量或布尔值 |
 | `.tensor(*axes)` | 校验维度集合一一对应后，按目标顺序导出为原生 `torch.Tensor` |
-| `x[...]` | 按轴局部变换：改名 `A: B`、切片 `A[s]`、单点消维 `A[i]`、切片同步改名 `A[s]: B` |
-| `.merge(by=..., to=...)` | 按有序序列 `by` 聚拢并展平为单个新维度 `to` |
-| `.split(on=..., to=...)` | 按有序映射 `to={H: 4, D: -1}` 将单轴 `on` 拆分为多个维度 |
+| `x[...]` | 按轴索引（切片 `A[s]`、单点消维 `A[i]`）与统一结构映射 `src: dst`（改名 `A: B`、切片改名 `A[s]: B`、拆轴 `E: {H: 4, D: -1}`、合轴 `(H, D): E`、局部合拆 `(H, D): {G: 2, D_out: -1}`） |
 | `.unbind(on=...)` | 沿维度 `on` 拆解为 `tuple[NamedTensor, ...]` |
 | `.apply(fn, *args, on=None, to=None, **kwargs)` | 桥接逐元素或按 `dim=` 选轴的 PyTorch 函数（支持多返回值元组自动包装） |
 | `.via(fn, *args, by=(), to=None, **kwargs)` | 零侵入桥接末尾维 `nn.Module` 或位置算子（自动展平并还原前置自由维） |

@@ -63,8 +63,6 @@ causal = storch.bind(torch.arange(6), L) >= storch.bind(torch.arange(6), S)
 masked = storch.where(causal, centered, 0.0).tensor(B, L, S)
 ```
 
-关于 `split` / `merge` 拆合轴、异名缩并以及完整的 5D 分组查询注意力 + KV Cache 端到端示例，请参阅 [使用教程](docs/zh/tutorial.md)。
-
 
 ## 环境要求与安装
 - Python `>=3.12`
@@ -78,5 +76,5 @@ uv add simpler-torch
 
 
 ## 文档导航
-- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴变换、对齐广播、缩并与结构算子、`apply` / `via` 生态桥接、5D GQA 端到端实战与公开 API 速查。
+- [使用教程](docs/zh/tutorial.md)：系统介绍 `Axis` / `Axes`、四关键字语法（`over` / `on` / `by` / `to`）、`[]` 按轴索引与 `src: dst` 结构映射、对齐广播、缩并与拼接算子、`apply` / `via` 生态桥接、5D GQA 端到端实战与公开 API 速查。
 - [编译、自动求导与注意事项](docs/zh/compile-and-caveats.md)：`torch.compile(fullgraph=True, dynamic=True)` 实践准则、自动求导与性能权衡、接口约束与常见误区。

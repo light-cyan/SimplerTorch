@@ -67,31 +67,50 @@ Every axis operation in `simpler-torch` centers on four keyword arguments with d
 | Keyword | Semantics | Argument Form | Applicable APIs |
 | :--- | :--- | :--- | :--- |
 | `over=` | Indices summed/contracted and eliminated across operands | Unordered items: `Axis`, operand-position-aligned `AxisPair`, or any `Iterable` | `contract` |
-| `on=` | Existing axes on which to transform, reduce, concatenate, unbind, or split | `apply`: `Axis` or unordered `Iterable[Axis]`; `cat`: `Axis` or operand-position-aligned `AxisPair`; `unbind`/`split`: single `Axis` | `apply`, `cat`, `unbind`, `split` |
-| `by=` | Source axis sequence whose memory ordering matters | Ordered (`Axis` or `Sequence[Axis]`) | `merge`, `via` |
-| `to=` | Target axis names for newly created, split, merged, or rebound outputs | Target axis, ordered sequence, or length mapping | `cat`, `stack`, `merge`, `split`, `apply`, `via` |
+| `on=` | Existing axes on which to transform, reduce, concatenate, or unbind | `apply`: `Axis` or unordered `Iterable[Axis]`; `cat`: `Axis` or operand-position-aligned `AxisPair`; `unbind`: single `Axis` | `apply`, `cat`, `unbind` |
+| `by=` | Source axis sequence whose memory ordering matters | Ordered (`Axis` or `Sequence[Axis]`) | `via` |
+| `to=` | Target axis names for newly created or rebound outputs | Target axis or ordered sequence | `cat`, `stack`, `apply`, `via` |
 
-One rule of thumb covers everything: **use `over=` / `on=` when order does not matter, `by=` when physical ordering matters, and `to=` to name output axes**. For example, `merge(by=(H, D), to=E)` and `merge(by=(D, H), to=E)` neither require knowing which positions `H` and `D` occupy in the input tensor, yet they define different flattening orders.
+One rule of thumb covers everything: **use `over=` / `on=` when order does not matter, `by=` when physical ordering matters, and `to=` to name output axes**. For example, `via(conv, by=(C_in, H, W), to=(C_out, H, W))` does not require knowing where those three axes currently sit in the input tensor—you simply list them in the trailing slot order expected by the target module; meanwhile, single-tensor per-axis indexing and structural transforms (renaming, splitting, merging, and local regrouping) are unified in the subscript syntax `x[...]`.
 
 
 ## 4. Per-Axis Indexing and Transforms `[]`
-`NamedTensor.__getitem__` unifies renaming, symmetric swapping, per-axis slicing, single-index elimination, and slice-and-rename into a single `[]` expression. Unmentioned axes remain untouched, and the order of entries inside `[]` does not matter:
-1. **Axis rename `old: new`**: Zero-copy rebinding of axis names, supporting multiple simultaneous renames or direct symmetric swaps (e.g., `attn[L: S, S: L]`).
-2. **Per-axis slice `ax[s]`**: Supports arbitrary positive and negative steps while preserving the axis name.
-3. **Single-point elimination `ax[i]`**: Indexes by positive or negative integer and removes `ax` from the resulting axis set.
-4. **Slice and rename `ax[s]: new`**: Slices `ax` and renames the resulting axis to `new` in one step (only valid for slices; integer indexing eliminates the axis and cannot be paired with `: new`).
+`NamedTensor.__getitem__` unifies single-tensor local indexing and structural reshaping in a single `[]` expression: unmentioned axes remain untouched, the order of comma-separated entries does not matter, no source axis may be specified more than once in the same call, and the output cannot contain duplicate axis names.
+
+### Per-Axis Indexing: Slicing and Single-Point Elimination
+- **Per-axis slice `ax[s]`**: Supports arbitrary positive and negative steps (e.g., `x[L[:4]]`, `x[L[6:1:-2]]`) while preserving the axis name.
+- **Single-point elimination `ax[i]`**: Indexes by a positive or negative integer (e.g., `x[B[0]]`, `x[L[-1]]`) and removes `ax` from the resulting axis set.
+
+### Renaming, Splitting, and Merging Axes
+In `simpler-torch`, structural transforms—renaming, splitting, merging, and local regrouping—are unified under the `x[src: dst]` mapping syntax (step is not accepted; tensors with size-`0` axes are supported): the left side `src` specifies the source axes (a single `Axis`, a sliced `ax[s]`, or a non-empty ordered sequence such as `(H, D)` or `(H[:2], D)`; single-point elimination `ax[i]` is not allowed on the left side), and the right side `dst` specifies the target axes (a single `Axis` or a non-empty ordered size mapping `Mapping[Axis, int]` such as `{H: 4, D: -1}`, with at most one `-1` for automatic size inference):
+
+| Transform | Example | Semantics |
+| :--- | :--- | :--- |
+| Rename / Swap | `x[L: S]`, `attn[L: S, S: L]` | Zero-copy rebinding of source axes to target axes, including symmetric swaps in one call |
+| Single-axis split | `x[E: {H: 4, D: -1}]` | Splits a single axis into multiple new axes in dict-key insertion order |
+| Multi-axis merge | `x[(H, D): E]` | Flattens multiple axes into a single axis in the order given by `src` |
+| Local regroup | `x[(H, D): {G: 2, D_out: -1}]` | Flattens in `src` order, then splits into new axes in `dst` key order |
+
+Because per-axis indexing and `src: dst` mapping are orthogonal, slicing, renaming, splitting, merging, and single-point elimination compose freely within the same `[]`:
 
 ```python
-B, L, S, E, L_in, L_tgt = storch.Axes("B L S E L_in L_tgt")
+B, L, S, E, H, D, G, D_out, L_in, L_tgt = storch.Axes("B L S E H D G D_out L_in L_tgt")
 x = storch.bind(torch.randn(2, 8, 32), B, L, E)
 attn = storch.bind(torch.randn(2, 6, 10), B, L, S)
 
-x_kv = x[L: S]                   # Rename -> {B: 2, S: 8, E: 32}
-attn_t = attn[L: S, S: L]        # Symmetric swap -> {B: 2, S: 6, L: 10}
-sub = x[L[:4], B[0]]             # Slice + eliminate -> {L: 4, E: 32}
-rev = x[L[6:1:-2]]               # Negative-step slice -> {B: 2, L: 3, E: 32}
-x_in = x[L[:-1]: L_in]           # Autoregressive shift slice + rename -> {B: 2, L_in: 7, E: 32}
-x_tgt = x[L[1:]: L_tgt]          # Autoregressive target slice + rename -> {B: 2, L_tgt: 7, E: 32}
+# 1. Basic indexing and structural mapping
+x_kv = x[L: S]                                              # Rename -> {B: 2, S: 8, E: 32}
+attn_t = attn[L: S, S: L]                                   # Symmetric swap -> {B: 2, S: 6, L: 10}
+rev = x[L[6:1:-2]]                                          # Negative-step slice -> {B: 2, L: 3, E: 32}
+heads = x[E: {H: 4, D: -1}]                                 # Single-axis split -> {B: 2, L: 8, H: 4, D: 8}
+merged = heads[(H, D): E]                                   # Multi-axis merge -> {B: 2, L: 8, E: 32}
+regrouped = heads[(H, D): {G: 2, D_out: -1}]                # Local regroup -> {B: 2, L: 8, G: 2, D_out: 16}
+
+# 2. Orthogonal composition: single-point elimination, slice-and-rename, and full combination in one []
+sub = x[L[:4], B[0]]                                        # Slice + eliminate -> {L: 4, E: 32}
+x_in = x[L[:-1]: L_in]                                      # Slice and rename -> {B: 2, L_in: 7, E: 32}
+x_tgt = x[L[1:]: L_tgt]                                     # Slice and rename -> {B: 2, L_tgt: 7, E: 32}
+full = heads[B[0], L[:4]: S, (H[:2], D): {G: 2, D_out: -1}] # Eliminate + slice-rename + slice-regroup -> {S: 4, G: 2, D_out: 8}
 ```
 
 
@@ -122,7 +141,7 @@ centered = scores - scores.apply(torch.mean, on=S)
 ```
 
 
-## 6. Contraction, Structural Ops, and Conditional Selection
+## 6. Contraction, Concatenation, and Conditional Selection
 
 ### `contract`: Shared-Axis and Cross-Name Contraction
 `storch.contract(*operands, over=...)` performs tensor sum-product contraction via `torch.einsum`, with `over` as a required keyword argument:
@@ -163,17 +182,6 @@ a_back, b_back = storch.unbind(stacked, on=T)
 part1 = storch.bind(torch.randn(2, 3, 8), B, L_a, D)
 part2 = storch.bind(torch.randn(2, 5, 8), B, L_b, D)
 joined = storch.cat(part1, part2, on=L_a & L_b, to=L)   # {B: 2, L: 8, D: 8}
-```
-
-### `merge` and `split`
-- `x.merge(by=..., to=...)`: Gathers and flattens the ordered axis sequence `by` into a single axis `to`.
-- `x.split(on=..., to=...)`: Splits a single axis `on` according to the ordered mapping `to={H: 4, D: -1}`, allowing at most one `-1` for automatic size inference.
-
-```python
-B, L, E, H, D = storch.Axes("B L E H D")
-x = storch.bind(torch.randn(2, 6, 32), B, L, E)
-multi_head = x.split(on=E, to={H: 4, D: -1})       # {B: 2, L: 6, H: 4, D: 8}
-merged = multi_head.merge(by=(H, D), to=E)         # {B: 2, L: 6, E: 32}
 ```
 
 ### `where`: Name-Aligned Conditional Selection
@@ -270,9 +278,9 @@ def attention_step_gqa(
     x = storch.bind(x_raw, B, L, E)
     x_kv = x[L: S]
 
-    Q = storch.contract(x, (w_q, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, G: 4, D: -1})
-    K_new = storch.contract(x_kv, (w_k, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
-    V_new = storch.contract(x_kv, (w_v, [In, Out]), over=E & In).split(on=Out, to={H_kv: 2, D: -1})
+    Q = storch.contract(x, (w_q, [In, Out]), over=E & In)[Out: {H_kv: 2, G: 4, D: -1}]
+    K_new = storch.contract(x_kv, (w_k, [In, Out]), over=E & In)[Out: {H_kv: 2, D: -1}]
+    V_new = storch.contract(x_kv, (w_v, [In, Out]), over=E & In)[Out: {H_kv: 2, D: -1}]
 
     K = storch.cat((k_cache_raw, [B, S, H_kv, D]), K_new, on=S)
     V = storch.cat((v_cache_raw, [B, S, H_kv, D]), V_new, on=S)
@@ -286,7 +294,7 @@ def attention_step_gqa(
     scores = storch.where(q_pos >= k_pos, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
 
-    out = storch.contract(attn, V, over=S).merge(by=(H_kv, G, D), to=E)
+    out = storch.contract(attn, V, over=S)[(H_kv, G, D): E]
     return mlp(out).tensor(B, L, E)
 ```
 
@@ -321,9 +329,7 @@ In this 5D setup, `Q` holds `{B, L, H_kv, G, D}` while `K` and `V` hold `{B, S, 
 | `.ndim` / `.dtype` / `.device` | Returns the rank, dtype, and device of the underlying `torch.Tensor` |
 | `.item()` / `bool(x)` | Extract a Python scalar or boolean from a single-element tensor |
 | `.tensor(*axes)` | Verify exact axis set match, reorder to target sequence, and export as a native `torch.Tensor` |
-| `x[...]` | Per-axis transforms: rename `A: B`, slice `A[s]`, eliminate `A[i]`, slice-and-rename `A[s]: B` |
-| `.merge(by=..., to=...)` | Gather and flatten ordered axes `by` into a single new axis `to` |
-| `.split(on=..., to=...)` | Split single axis `on` into multiple axes using ordered mapping `to={H: 4, D: -1}` |
+| `x[...]` | Per-axis indexing (slice `A[s]`, eliminate `A[i]`) and unified `src: dst` structural mapping (rename `A: B`, slice-and-rename `A[s]: B`, split `E: {H: 4, D: -1}`, merge `(H, D): E`, local regroup `(H, D): {G: 2, D_out: -1}`) |
 | `.unbind(on=...)` | Unbind along axis `on` into `tuple[NamedTensor, ...]` |
 | `.apply(fn, *args, on=None, to=None, **kwargs)` | Bridge elementwise or `dim=`-based PyTorch functions (auto-wraps tuple returns) |
 | `.via(fn, *args, by=(), to=None, **kwargs)` | Non-invasively bridge trailing-dimension `nn.Module` or positional ops (auto-flattens and restores free axes) |
