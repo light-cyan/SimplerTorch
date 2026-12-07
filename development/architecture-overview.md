@@ -10,10 +10,10 @@
 ## 目录与模块划分
 包发布名为 `simpler-torch`，Python 导入包名为 `simpler_torch`，工程目录与模块职责划分如下：
 - `pyproject.toml`：包元数据、构建系统与 `torch` 运行依赖配置。
-- `src/simpler_torch/axis.py`：实现按名驻留的 `Axis`、`AxisIndex` 下标描述符、按元素元组驻留的 `AxisPair` 与占位符常量 `skip`（重载 `&` 运算符），以及继承 `collections.abc.Sequence[Axis]` 的 `Axes` 维度命名空间类。
+- `src/simpler_torch/axis.py`：实现按名驻留的 `Axis`、`AxisIndex` 下标描述符、按元素元组驻留的 `AxisPair` 与占位符常量 `skip`（重载 `&` 运算符）、继承 `collections.abc.Sequence[Axis]` 的 `Axes` 维度命名空间类，以及免字符串声明工具（无状态单例 `ax` 与定义期原地绑定装饰器 `with_axes`）。
 - `src/simpler_torch/tensor.py`：实现 `NamedTensor` 核心封装（私有 `_tensor` 与 `_axes`、公开 `.axes` `frozenset[Axis]` 与 `.shape` `dict[Axis, int]`、定序导出 `.tensor(*axes)`、`.item()`、`__bool__`）、入口工厂函数 `bind`、宽进转换函数 `as_named_tensor`、按轴局部索引与结构映射 `__getitem__`、`unbind(on)`、`apply(..., on, to)`、`via(..., by, to)` 以及算术、比较与布尔掩码运算符。
 - `src/simpler_torch/ops.py`：实现多张量顶层函数 `contract`、`cat`、`stack`、`unbind` 与 `where`。
-- `src/simpler_torch/__init__.py`：统一导出公开符号 `Axis`、`Axes`、`AxisIndex`、`AxisPair`、`skip`、`NamedTensor`、`bind`、`contract`、`cat`、`stack`、`unbind`、`where`。
+- `src/simpler_torch/__init__.py`：统一导出公开符号 `Axis`、`Axes`、`AxisIndex`、`AxisPair`、`ax`、`skip`、`with_axes`、`NamedTensor`、`bind`、`contract`、`cat`、`stack`、`unbind`、`where`。
 - `tests/`：按模块职责、专题验证与验收场景组织的自动化测试套件。
 
 
@@ -22,6 +22,7 @@
 ### 实例驻留、配对描述符与静态类型体系
 - **`Axis` 与 `AxisPair` 双重驻留**：`Axis.__new__(cls, name)`（校验 `name.isidentifier()`）与 `AxisPair` 分别通过带 `@torch.compiler.assume_constant_result` 装饰器的模块级驻留函数 `_intern_axis` 与 `_intern_pair` 以 `dict.setdefault` 原子写入全局池驻留唯一实例，实例设为不可变并实现 `__reduce__` 支持 `pickle` / `copy.deepcopy` / `torch.save` 往返，直接继承 `object.__hash__` 与 `object.__eq__`。同名 `Axis` 与同序列 `AxisPair` 天然具备值相等性与可哈希性，可直接存入 `set` / `frozenset` 并在 `@torch.compile(fullgraph=True)` 内完成常量折叠；`Axes(*names: str)` 对各参数按空白字符切分合并并校验非空、合法标识符、唯一性且不命中 `_AXES_RESERVED`（`Axes` 实例字段与 MRO 类属性集合）后构造有序命名空间。
 - **`Sequence`、`Mapping` 与 `Iterable` 类型分层**：`Axes` 实现 `Sequence[Axis]`（提供 `__getitem__` 与 `__len__`），使 `Axes`、`list[Axis]`、`tuple[Axis, ...]` 统一归入 `Sequence[Axis]`；无序参数 `over`（`contract` 必填参数）与 `on`（`apply`）分别注解为 `Axis | AxisPair | Iterable[Axis | AxisPair]` 与 `Axis | Iterable[Axis] | None`，有序参数 `by`、`to`（`via`）、进出边界与下标多维源序列（`Sequence[Axis | AxisIndex]`）统一基于 `Sequence`，下标拆分目标长度表采用保序 `Mapping[Axis, int]`。
+- **免字符串声明机制（`_Ax` 单例 `ax` 与 `@with_axes`）**：`_Ax` 实现为无状态不可变单例（`__slots__ = ()`，`__setattr__` / `__delattr__` 抛出 `AttributeError`，`__repr__` 返回 `"ax"`，`__reduce__` 还原模块级单例 `ax`），其 `__getattr__(self, name: str) -> Axis` 跳过 `__xxx__` 魔术属性（抛出 `AttributeError`）并在校验 `name.isidentifier()` 后直接委派给带 `@torch.compiler.assume_constant_result` 的 `_intern_axis(name)`，不在实例上缓存属性，保证在 `torch.compile(fullgraph=True)` 内直接读取 `ax.E` 无状态副作用且可常量折叠；静态类型与运行期防呆分层通过 `if TYPE_CHECKING:` 下的 `class _Ax(Axis):`（声明 `def __getattr__(self, name: str) -> Axis: ...`）与运行期独立类 `class _Ax:` 实现，使 `E: Axis = ax` 与 `ax.E` 均通过静态检查，同时漏加 `@with_axes` 误传 `ax` 时在运行期立即被拦截；`with_axes` 直接支持普通函数、方法及 `staticmethod` / `classmethod` 描述符（解包 `__func__` 后返回原对象本身，不引入包装层），在定义期先校验 `__defaults__` 不含 `is ax`（否则抛出 `ValueError`），再将 `__kwdefaults__` 中 `is ax` 的默认值原地替换为 `Axis(name)`，保持零运行期开销与整图编译透明。
 
 ### 局部整数动态映射与收缩绑定
 `contract(*operands, over)` 将必填参数 `over` 规整为收缩项列表后分两步构造 `torch.einsum` 的确定性子列表参数：
@@ -42,6 +43,6 @@
 
 ## 测试与验证规划
 测试套件按主题划分为三个核心验证模块：
-- `tests/topics/axes_and_getitem/test_axes_and_getitem.py`：验证跨作用域 `Axis` 与 `AxisPair` 驻留相等性、`skip` 链式配对、`Axes` 的 `Sequence[Axis]` 行为、`bind` / `.tensor(*axes)` 进出边界校验，以及 `[]` 的原地正负步长切片、单点消维索引与 `src: dst` 局部结构映射（改名、对称互换、切片改名、单维拆分、多维合并、局部合拆、多项顺序等价性及 `0` 长度维度场景）。
+- `tests/topics/axes_and_getitem/test_axes_and_getitem.py`：验证跨作用域 `Axis` 与 `AxisPair` 驻留相等性、`skip` 链式配对、`Axes` 的 `Sequence[Axis]` 行为、`ax` 动态取轴与不可变/序列化语义、`@with_axes` 定义期原地绑定与防呆校验（普通函数、实例方法、`staticmethod`、`classmethod`、位置参数误写及漏加装饰器）、`bind` / `.tensor(*axes)` 进出边界校验，以及 `[]` 的原地正负步长切片、单点消维索引与 `src: dst` 局部结构映射（改名、对称互换、切片改名、单维拆分、多维合并、局部合拆、多项顺序等价性及 `0` 长度维度场景）。
 - `tests/topics/ops_and_algebra/test_ops_and_algebra.py`：验证 `contract`（必填 `over`、同名、异名 `&` 配对、`skip` 占位、`set` / `frozenset` 集合与显式空 `over=()`）、`cat`（单轴与 `&` 配对）、`stack`、`unbind`、`where`、`apply`（含集合 `on=x.axes - {B}` 与 `keepdim` 拒绝校验）、`via`（覆盖 `nn.Embedding`、`nn.Linear`、`nn.LayerNorm`、`nn.Conv2d`、`nn.GroupNorm` 及 `0` 长度批次）以及全套运算符（含 `*` 的哈达玛积与外积）。
-- `tests/topics/autograd_and_compile/test_autograd_and_compile.py`：对照原生 PyTorch 多头注意力与 `nn.Module` 模块验证前向数值与反向梯度一致，并使用 `torch.compile(..., fullgraph=True)` 与 `dynamic=True` 验证包含局部 `Axes`、`[]` 局部合拆、`{H, S & L}` 集合收缩、负步长翻转、`via` 与 `where` 的整图零断裂捕获。
+- `tests/topics/autograd_and_compile/test_autograd_and_compile.py`：对照原生 PyTorch 多头注意力与 `nn.Module` 模块验证前向数值与反向梯度一致，并使用 `torch.compile(..., fullgraph=True)` 与 `dynamic=True` 验证包含局部 `Axes`、`@with_axes`、`ax.E` 动态取轴、`[]` 局部合拆、`{H, S & L}` 集合收缩、负步长翻转、`via` 与 `where` 的整图零断裂捕获。

@@ -1,4 +1,4 @@
-from .axis import Axes, Axis, AxisIndex, AxisPair, skip
+from .axis import Axes, Axis, AxisIndex, AxisPair, ax, skip, with_axes
 from .ops import cat, contract, stack, unbind, where
 from .tensor import NamedTensor, bind
 
@@ -7,7 +7,9 @@ __all__ = [
     "Axes",
     "AxisIndex",
     "AxisPair",
+    "ax",
     "skip",
+    "with_axes",
     "NamedTensor",
     "bind",
     "contract",
