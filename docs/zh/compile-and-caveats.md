@@ -36,7 +36,7 @@ compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 
 
 ## 2. 自动求导、确定性与性能权衡
-- **完整支持 PyTorch 自动求导**：`bind`、`.tensor(*axes)`、`[]`（含正负步长切片与 `src: dst` 改名、互换、拆轴、合轴及局部合拆）、`contract`、`cat`、`stack`、`unbind`、`where`、`apply`、`via` 以及运算符底层均直接映射为原生 PyTorch 算子，可微运算的梯度会完整反向传播至输入张量与 `nn.Module` 参数。
+- **完整支持 PyTorch 自动求导**：`bind`、`.tensor(*axes)`、`.detach()`、`.clone()`、`.to(...)`、`[]`（含正负步长切片与 `src: dst` 改名、互换、拆轴、合轴及局部合拆）、`contract`、`cat`、`stack`、`unbind`、`where`、`apply`、`via` 以及运算符底层均直接映射为原生 PyTorch 算子，可微运算的梯度会完整反向传播至输入张量与 `nn.Module` 参数。
 - **无序集合参数的确定性执行**：向 `contract(..., over=...)` 或 `apply(..., on=...)` 传入 `set` / `frozenset` 等无序容器时，库内部会以确定性顺序生成底层 `torch.einsum` 参数或 `dim` 列表，保证多次执行与编译追踪得到一致的计算图结构。
 - **Eager 模式的 Python 调度开销**：每次运算都需要执行维度集合校验并构造新的 `NamedTensor` 包装对象。对于包含大量小张量、碎算子的模型，Eager 模式下会引入一定的 CPU 调度开销；使用 `torch.compile` 成功捕获后，轴名校验与处理可在追踪期完成。
 - **物理连续性与隐式内存拷贝**：按名对齐（如二元广播对齐、`via` 末尾维重排、`.tensor(*axes)` 定序导出）在底层可能触发 `permute` 及后续的连续性重排拷贝。`.tensor(*axes)` 导出指定维序后，当 FlashAttention、Triton 等自定义核函数要求连续 stride 时，再在原生层显式调用 `.contiguous()`。
@@ -67,7 +67,7 @@ centered = x - x.apply(torch.mean, on=L)
 
 ### `contract` 与 `cat` 参数规范
 - `contract(*operands, over=...)` 的 `over` 为必填关键字参数；无缩并维度时需显式传入空可迭代对象（如 `over=()`）。两张量的哈达玛积或跨异名轴外积建议直接使用 `*`。
-- 多操作数调用 `contract` 时，共享轴 `over=D` 要求至少 2 个操作数持有 `D`（仅单个操作数持有会抛出 `ValueError`；单张量沿轴求和请单独调用 `contract(x, over=D)` 或 `x.apply(torch.sum, on=D)`）。
+- 多操作数调用 `contract` 时，共享轴 `over=D` 要求至少 2 个操作数持有 `D`（若其中仅有一个操作数持有 `D` 会抛出 `ValueError`；单张量沿轴求和请单独调用 `contract(x, over=D)` 或 `x.apply(torch.sum, on=D)`）。
 - `contract` 中的配对 `AxisPair` 长度必须严格等于操作数个数且至少包含 2 个有效 `Axis`，三操作数及以上时未参与配对的位置不能省略 `& storch.skip`。
 - `cat(*operands, on=..., to=None)` 在 `on` 为异名配对 `AxisPair`（如 `L_a & L_b`）时，必须传入 `to=` 指定拼接后的目标维度名，且配对链中不允许包含 `storch.skip`。
 

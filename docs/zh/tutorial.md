@@ -51,6 +51,19 @@ s = storch.bind(torch.tensor(3.14))
 - `x.ndim`、`x.dtype`、`x.device`：与底层 `torch.Tensor` 一致。
 - `x.item()`、`bool(x)`：委托给底层张量，适用于单元素张量提取 Python 标量或布尔值。
 
+### 保轴生命周期方法：`.detach()`、`.clone()` 与 `.to()`
+`NamedTensor` 提供三项与维度顺序无关的函数式保轴方法，返回保留原维度集合与形状的新 `NamedTensor`：
+- `x.detach()`：切断梯度追踪并保留原维度映射。
+- `x.clone()`：创建独立存储副本并保留原维度映射与梯度回传。
+- `x.to(...)`：委托给底层 `torch.Tensor.to(...)` 执行设备与数据类型转换（支持 `dtype`、`device`、`non_blocking`、`copy` 以及目标张量）；当首位置参数或原生 `tensor=` 关键字参数为 `NamedTensor` 时自动解包（如 `mask.to(x)` 或 `mask.to(tensor=x)`）。
+
+```python
+x_fp32 = x.to(torch.float32)       # 按 dtype 转换并保留原维度
+mask_aligned = mask.to(x_fp32)     # 直接对齐目标 NamedTensor 的 device 与 dtype
+stop_grad = x.detach()             # 切断梯度追踪
+copied = x.clone()                 # 独立副本
+```
+
 ### 出口定序：`.tensor(*axes)`
 当需要返回原生 `torch.Tensor`，或对接 `nn.LSTM` 等多输入多状态的外部黑盒模块时，调用 `.tensor(*axes)`（或 `.tensor([B, L, E])`，0 维标量调用 `.tensor()`）显式指定目标维度顺序。系统校验维度集合严格一一对应后，按目标顺序重排并返回原生 `torch.Tensor`：
 
@@ -328,6 +341,8 @@ def attention_step_gqa(
 | `.shape` | 返回维度长度映射 `dict[Axis, int]` |
 | `.ndim` / `.dtype` / `.device` | 返回底层 `torch.Tensor` 的阶数、数据类型与设备 |
 | `.item()` / `bool(x)` | 单元素张量提取 Python 标量或布尔值 |
+| `.detach()` / `.clone()` | 切断梯度追踪或创建独立存储副本，保持原维度映射不变 |
+| `.to(...)` | 委托给底层 `torch.Tensor.to(...)` 执行设备与数据类型转换（首位置参数或 `tensor=` 为 `NamedTensor` 时自动解包） |
 | `.tensor(*axes)` | 校验维度集合一一对应后，按目标顺序导出为原生 `torch.Tensor` |
 | `x[...]` | 按轴索引（切片 `A[s]`、单点消维 `A[i]`）与统一结构映射 `src: dst`（改名 `A: B`、切片改名 `A[s]: B`、拆轴 `E: {H: 4, D: -1}`、合轴 `(H, D): E`、局部合拆 `(H, D): {G: 2, D_out: -1}`） |
 | `.unbind(on=...)` | 沿维度 `on` 拆解为 `tuple[NamedTensor, ...]` |

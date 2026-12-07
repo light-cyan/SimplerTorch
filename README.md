@@ -16,7 +16,7 @@ B, L, S, H, G, D = storch.Axes("B L S H G D")
 q = storch.bind(q_raw, B, L, H, G, D)  # 5D: includes query group axis G
 k = storch.bind(k_raw, B, S, H, D)     # 4D: KV heads shared across groups
 v = storch.bind(v_raw, B, S, H, D)
-bias = storch.bind(bias_raw, L, S)     # 2D: bind as (B, L, S) for per-example bias
+bias = storch.bind(bias_raw, L, S)     # 2D shared bias (or bind as (B, L, S) for per-example)
 
 scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
 attn = scores.apply(F.softmax, on=S)

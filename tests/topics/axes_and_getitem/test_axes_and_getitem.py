@@ -561,3 +561,53 @@ def test_ax_singleton_dynamic_access_immutability_and_roundtrip() -> None:
     heads = split_heads(t, 2)
     assert heads.shape == {B: 2, L: 3, ax.H: 2, ax.D: 4}
     assert torch.equal(heads.tensor(B, L, ax.H, ax.D), t.tensor(B, L, E).reshape(2, 3, 2, 4))
+
+
+def test_lifecycle_detach_and_clone() -> None:
+    B, L, E = Axes("B L E")
+    raw = torch.randn(2, 3, 4, requires_grad=True)
+    x = bind(raw, B, L, E)
+
+    detached = x.detach()
+    assert isinstance(detached, NamedTensor)
+    assert detached.axes == x.axes and detached.shape == x.shape and detached.dtype == x.dtype
+    assert detached.tensor(B, L, E).requires_grad is False
+    assert torch.equal(detached.tensor(B, L, E), x.tensor(B, L, E))
+    assert detached.tensor(B, L, E).data_ptr() == x.tensor(B, L, E).data_ptr()
+    assert (detached * 2).tensor(B, L, E).requires_grad is False
+
+    cloned = x.clone()
+    assert isinstance(cloned, NamedTensor)
+    assert cloned.axes == x.axes and cloned.shape == x.shape
+    assert torch.equal(cloned.tensor(B, L, E), x.tensor(B, L, E))
+    assert cloned.tensor(B, L, E).data_ptr() != x.tensor(B, L, E).data_ptr()
+    cloned.tensor(B, L, E).sum().backward()
+    assert raw.grad is not None and torch.allclose(raw.grad, torch.ones_like(raw))
+
+
+def test_lifecycle_to_dtype_device_and_unwrap() -> None:
+    B, L, E = Axes("B L E")
+    raw = torch.randn(2, 3, 4, requires_grad=True)
+    x = bind(raw, B, L, E)
+
+    for out in (x.to(torch.float64), x.to(dtype=torch.float64)):
+        assert out.axes == x.axes and out.shape == x.shape and out.dtype == torch.float64
+        assert torch.equal(out.tensor(B, L, E), raw.to(torch.float64))
+    x.to(torch.float64).tensor(B, L, E).sum().backward()
+    assert raw.grad is not None and torch.allclose(raw.grad, torch.ones_like(raw))
+
+    x_leaf = bind(torch.randn(2, 3, 4), B, L, E)
+    assert x_leaf.to("cpu").tensor(B, L, E).data_ptr() == x_leaf.tensor(B, L, E).data_ptr()
+    assert x_leaf.to("cpu", copy=True).tensor(B, L, E).data_ptr() != x_leaf.tensor(B, L, E).data_ptr()
+    out_dev = x_leaf.to(device="cpu", non_blocking=True)
+    assert out_dev.axes == x_leaf.axes and torch.equal(out_dev.tensor(B, L, E), x_leaf.tensor(B, L, E))
+
+    target = bind(torch.randn(2, 3, 4, dtype=torch.float64), Axes("M N K"))
+    for out in (x_leaf.to(target), x_leaf.to(tensor=target), x_leaf.to(target.tensor(*Axes("M N K")))):
+        assert isinstance(out, NamedTensor)
+        assert out.axes == x_leaf.axes and out.shape == x_leaf.shape and out.dtype == torch.float64
+        assert torch.equal(out.tensor(B, L, E), x_leaf.tensor(B, L, E).to(torch.float64))
+    assert target.to(x_leaf).dtype == torch.float32
+
+    with pytest.raises(TypeError):
+        x_leaf.to(other=target)  # type: ignore[call-overload]

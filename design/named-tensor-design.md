@@ -56,6 +56,12 @@ heads = x[ax.E: {ax.H: 4, ax.D: -1}]
 - `.item()` 与 `__bool__()`：分别委托给底层张量的 `.item()` 与 `bool(tensor)`，支持单元素张量提取 Python 标量或直接用于 `if` 条件判断（多元素张量求布尔值时与原生 `torch.Tensor` 一致抛出 `RuntimeError`）。
 - `__repr__()`：展示维度长度字典与 `dtype`，如 `NamedTensor({B: 8, L: 16, E: 256}, dtype=torch.float32)`（0 维标量展示标量值与 `dtype`）。
 
+### 保轴生命周期方法：.detach()、.clone() 与 .to()
+`NamedTensor` 提供三项与维度排列无关的函数式保轴生命周期方法，均不修改原实例，保持原维度集合与各轴长度并返回新的 `NamedTensor`：
+- **`.detach() -> NamedTensor`**：委托给底层张量的 `.detach()`，切断计算图梯度追踪并保留原维度映射。
+- **`.clone() -> NamedTensor`**：无参调用底层张量的 `.clone()`，创建独立存储副本并保留原维度映射。
+- **`.to(*args, **kwargs) -> NamedTensor`**：委托给底层张量的 `.to(...)` 执行设备与数据类型转换（覆盖 `device`、`dtype`、目标张量位置参数或原生 `tensor=` 关键字参数以及 `non_blocking`、`copy` 等参数形式）并保留原维度映射；当首位置参数或关键字参数 `tensor` 为 `NamedTensor` 时，自动提取其底层 `torch.Tensor` 传入，使 `mask.to(x)` 与 `mask.to(tensor=x)` 可直接对齐目标张量的设备与数据类型。
+
 ### 出口定序导出：.tensor(*axes)
 `x.tensor(*axes) -> torch.Tensor`（同时支持传入单个有序序列 `Sequence[Axis]`，如 `x.tensor([B, L, E])`；0 维标量张量调用 `x.tensor()`）是将 `NamedTensor` 导出为原生 `torch.Tensor` 的定序出口：
 - 调用时校验目标维度序列与 `x.axes` 构成严格一一对应（数量等于 `x.ndim` 且维度集合与 `x.axes` 完全一致，违反时抛出指明差异维度的 `ValueError`），将底层张量排列为指定维度顺序后返回。

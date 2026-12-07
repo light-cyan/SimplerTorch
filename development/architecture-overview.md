@@ -11,7 +11,7 @@
 包发布名为 `simpler-torch`，Python 导入包名为 `simpler_torch`，工程目录与模块职责划分如下：
 - `pyproject.toml`：包元数据、构建系统与 `torch` 运行依赖配置。
 - `src/simpler_torch/axis.py`：实现按名驻留的 `Axis`、`AxisIndex` 下标描述符、按元素元组驻留的 `AxisPair` 与占位符常量 `skip`（重载 `&` 运算符）、继承 `collections.abc.Sequence[Axis]` 的 `Axes` 维度命名空间类，以及无状态动态取轴单例 `ax`。
-- `src/simpler_torch/tensor.py`：实现 `NamedTensor` 核心封装（私有 `_tensor` 与 `_axes`、公开 `.axes` `frozenset[Axis]` 与 `.shape` `dict[Axis, int]`、定序导出 `.tensor(*axes)`、`.item()`、`__bool__`）、入口工厂函数 `bind`、宽进转换函数 `as_named_tensor`、按轴局部索引与结构映射 `__getitem__`、`unbind(on)`、`apply(..., on, to)`、`via(..., by, to)` 以及算术、比较与布尔掩码运算符。
+- `src/simpler_torch/tensor.py`：实现 `NamedTensor` 核心封装（私有 `_tensor` 与 `_axes`、公开 `.axes` `frozenset[Axis]` 与 `.shape` `dict[Axis, int]`、定序导出 `.tensor(*axes)`、保轴生命周期方法 `.detach()` / `.clone()` / `.to(...)`、`.item()`、`__bool__`）、入口工厂函数 `bind`、宽进转换函数 `as_named_tensor`、按轴局部索引与结构映射 `__getitem__`、`unbind(on)`、`apply(..., on, to)`、`via(..., by, to)` 以及算术、比较与布尔掩码运算符。
 - `src/simpler_torch/ops.py`：实现多张量顶层函数 `contract`、`cat`、`stack`、`unbind` 与 `where`。
 - `src/simpler_torch/__init__.py`：统一导出公开符号 `Axis`、`Axes`、`AxisIndex`、`AxisPair`、`ax`、`skip`、`NamedTensor`、`bind`、`contract`、`cat`、`stack`、`unbind`、`where`。
 - `tests/`：按模块职责、专题验证与验收场景组织的自动化测试套件。
@@ -40,9 +40,13 @@
 - **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`unbind` 定位目标轴调用底层 `unbind` 并封装消去该轴的 `NamedTensor` 元组。
 - **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim`、`dim`、`dims`、`axis` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
 
+### 保轴生命周期方法实现
+- **`detach()` 与 `clone()`**：`NamedTensor.detach(self) -> NamedTensor` 与无参 `NamedTensor.clone(self) -> NamedTensor` 分别直接委派给 `self._tensor.detach()` 与 `self._tensor.clone()`，并沿用 `self._axes` 构造返回新的 `NamedTensor`。
+- **`to(*args, **kwargs)` 与 `NamedTensor` 参数解包**：通过 `@overload` 为常用 `dtype`、`device`、仅限位置的目标张量 `other: torch.Tensor | NamedTensor, /`、原生关键字 `tensor: torch.Tensor | NamedTensor` 以及 `non_blocking` / `copy` 形式提供静态类型注解；运行期在透传调用 `self._tensor.to(*args, **kwargs)` 之前，若首位置参数 `args[0]` 为 `NamedTensor` 则解包替换为 `args[0]._tensor`，若关键字参数 `"tensor"` 为 `NamedTensor` 则在副本字典中替换为 `kwargs["tensor"]._tensor`，随后沿用 `self._axes` 封装返回新的 `NamedTensor`。
+
 
 ## 测试与验证规划
 测试套件按主题划分为三个核心验证模块：
-- `tests/topics/axes_and_getitem/test_axes_and_getitem.py`：验证跨作用域 `Axis` 与 `AxisPair` 驻留相等性、`skip` 链式配对、`Axes` 的 `Sequence[Axis]` 行为、`ax` 动态取轴（与 `Axis` / `Axes` 驻留等价、魔术属性拒绝、不可变性与 `pickle` / `deepcopy` 往返）、`bind` / `.tensor(*axes)` 进出边界校验，以及 `[]` 的原地正负步长切片、单点消维索引与 `src: dst` 局部结构映射（改名、对称互换、切片改名、单维拆分、多维合并、局部合拆、多项顺序等价性及 `0` 长度维度场景）。
+- `tests/topics/axes_and_getitem/test_axes_and_getitem.py`：验证跨作用域 `Axis` 与 `AxisPair` 驻留相等性、`skip` 链式配对、`Axes` 的 `Sequence[Axis]` 行为、`ax` 动态取轴（与 `Axis` / `Axes` 驻留等价、魔术属性拒绝、不可变性与 `pickle` / `deepcopy` 往返）、`bind` / `.tensor(*axes)` 进出边界校验、保轴生命周期方法 `.detach()` / `.clone()` / `.to(...)`（含 `NamedTensor` 位置参数与 `tensor=` 解包），以及 `[]` 的原地正负步长切片、单点消维索引与 `src: dst` 局部结构映射（改名、对称互换、切片改名、单维拆分、多维合并、局部合拆、多项顺序等价性及 `0` 长度维度场景）。
 - `tests/topics/ops_and_algebra/test_ops_and_algebra.py`：验证 `contract`（必填 `over`、同名、异名 `&` 配对、`skip` 占位、`set` / `frozenset` 集合与显式空 `over=()`）、`cat`（单轴与 `&` 配对）、`stack`、`unbind`、`where`、`apply`（含集合 `on=x.axes - {B}` 与 `keepdim` 拒绝校验）、`via`（覆盖 `nn.Embedding`、`nn.Linear`、`nn.LayerNorm`、`nn.Conv2d`、`nn.GroupNorm` 及 `0` 长度批次）以及全套运算符（含 `*` 的哈达玛积与外积）。
-- `tests/topics/autograd_and_compile/test_autograd_and_compile.py`：对照原生 PyTorch 多头注意力与 `nn.Module` 模块验证前向数值与反向梯度一致，并使用 `torch.compile(..., fullgraph=True)` 与 `dynamic=True` 验证包含局部 `Axes`、`ax.E` 动态取轴、`[]` 局部合拆、`{H, S & L}` 集合收缩、负步长翻转、`via` 与 `where` 的整图零断裂捕获。
+- `tests/topics/autograd_and_compile/test_autograd_and_compile.py`：对照原生 PyTorch 多头注意力与 `nn.Module` 模块验证前向数值与反向梯度一致，验证 `.detach()` 梯度截断及 `.clone()` / `.to(...)` 的梯度传播，并使用 `torch.compile(..., fullgraph=True)` 与 `dynamic=True` 验证包含局部 `Axes`、`ax.E` 动态取轴、`[]` 局部合拆、`{H, S & L}` 集合收缩、负步长翻转、`via`、`where` 及 `.detach()` / `.clone()` / `.to(...)` 的整图零断裂捕获。

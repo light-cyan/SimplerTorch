@@ -16,7 +16,7 @@ B, L, S, H, G, D = storch.Axes("B L S H G D")
 q = storch.bind(q_raw, B, L, H, G, D)  # 5D：含查询分组轴 G
 k = storch.bind(k_raw, B, S, H, D)     # 4D：跨组共享键值头
 v = storch.bind(v_raw, B, S, H, D)
-bias = storch.bind(bias_raw, L, S)     # 2D：逐样本偏置只需绑定为 (B, L, S)
+bias = storch.bind(bias_raw, L, S)     # 2D 共享偏置（若需逐样本偏置，改为绑定 (B, L, S) 即可）
 
 scores = storch.contract(q, k, over=D) / math.sqrt(q.shape[D]) + bias
 attn = scores.apply(F.softmax, on=S)

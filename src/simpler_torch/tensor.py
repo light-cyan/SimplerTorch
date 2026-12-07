@@ -193,6 +193,45 @@ class NamedTensor:
         content: object = self._tensor.item() if self._tensor.ndim == 0 else self.shape
         return f"NamedTensor({content}, dtype={self._tensor.dtype})"
 
+    def detach(self) -> NamedTensor:
+        return NamedTensor(self._tensor.detach(), self._axes)
+
+    def clone(self) -> NamedTensor:
+        return NamedTensor(self._tensor.clone(), self._axes)
+
+    @overload
+    def to(self, dtype: torch.dtype, non_blocking: bool = False, copy: bool = False) -> NamedTensor: ...
+    @overload
+    def to(
+        self,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
+        non_blocking: bool = False,
+        copy: bool = False,
+    ) -> NamedTensor: ...
+    @overload
+    def to(
+        self,
+        other: torch.Tensor | NamedTensor,
+        /,
+        non_blocking: bool = False,
+        copy: bool = False,
+    ) -> NamedTensor: ...
+    @overload
+    def to(
+        self,
+        *,
+        tensor: torch.Tensor | NamedTensor,
+        non_blocking: bool = False,
+        copy: bool = False,
+    ) -> NamedTensor: ...
+    def to(self, *args: Any, **kwargs: Any) -> NamedTensor:
+        if args and isinstance(args[0], NamedTensor):
+            args = (args[0]._tensor, *args[1:])
+        if "tensor" in kwargs and isinstance(kwargs["tensor"], NamedTensor):
+            kwargs = {**kwargs, "tensor": kwargs["tensor"]._tensor}
+        return NamedTensor(self._tensor.to(*args, **kwargs), self._axes)
+
     @overload
     def tensor(self, axes: Sequence[Axis], /) -> torch.Tensor: ...
     @overload

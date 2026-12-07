@@ -306,3 +306,31 @@ def test_compile_fullgraph_ax_dynamic_attribute_access() -> None:
     assert counter.frame_count == 1
     assert Axis("DynAxE") is ax.DynAxE
     assert (Axis("DynAxD") & Axis("DynAxIn")) is (ax.DynAxD & ax.DynAxIn)
+
+
+def test_compile_fullgraph_dynamic_lifecycle() -> None:
+    torch._dynamo.reset()
+
+    def lifecycle_block(x_raw: torch.Tensor, target_raw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        Bc, Lc, Ec, Mc, Nc, Kc = Axes("Bc Lc Ec Mc Nc Kc")
+        x = bind(x_raw, Bc, Lc, Ec)
+        target = bind(target_raw, Mc, Nc, Kc)
+        y = x.clone().to(target) + x.to(tensor=target)
+        z = x.detach() * 2
+        return y.tensor(Bc, Lc, Ec), z.tensor(Bc, Lc, Ec)
+
+    counter = CompileCounterWithBackend("aot_eager")
+    compiled = torch.compile(lifecycle_block, fullgraph=True, dynamic=True, backend=counter)
+    for b_len, l_len in ((2, 3), (4, 7)):
+        x = torch.randn(b_len, l_len, 4, requires_grad=True)
+        target = torch.randn(b_len, l_len, 4, dtype=torch.float64)
+        eager_y, eager_z = lifecycle_block(x, target)
+        comp_y, comp_z = compiled(x, target)
+        assert comp_y.shape == (b_len, l_len, 4) and comp_y.dtype == torch.float64
+        assert comp_z.shape == (b_len, l_len, 4) and comp_z.requires_grad is False
+        assert torch.allclose(comp_y, eager_y)
+        assert torch.equal(comp_z, eager_z)
+        eager_grad = torch.autograd.grad(eager_y.sum(), x)[0]
+        comp_grad = torch.autograd.grad(comp_y.sum(), x)[0]
+        assert torch.allclose(comp_grad, eager_grad)
+    assert counter.frame_count == 1

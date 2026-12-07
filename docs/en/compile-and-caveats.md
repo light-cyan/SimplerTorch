@@ -36,7 +36,7 @@ Under `torch.compile(..., fullgraph=True, dynamic=True)`, `NamedTensor.__getitem
 
 
 ## 2. Autograd, Determinism, and Performance Trade-offs
-- **Full PyTorch autograd support**: `bind`, `.tensor(*axes)`, `[]` (including positive/negative-step slicing and `src: dst` renaming, swapping, axis splitting, merging, and local regrouping), `contract`, `cat`, `stack`, `unbind`, `where`, `apply`, `via`, and operators all map directly to native PyTorch ops, so gradients for differentiable operations flow cleanly back to input tensors and `nn.Module` parameters.
+- **Full PyTorch autograd support**: `bind`, `.tensor(*axes)`, `.detach()`, `.clone()`, `.to(...)`, `[]` (including positive/negative-step slicing and `src: dst` renaming, swapping, axis splitting, merging, and local regrouping), `contract`, `cat`, `stack`, `unbind`, `where`, `apply`, `via`, and operators all map directly to native PyTorch ops, so gradients for differentiable operations flow cleanly back to input tensors and `nn.Module` parameters.
 - **Deterministic execution for unordered collections**: Passing unordered containers (`set`, `frozenset`) to `contract(..., over=...)` or `apply(..., on=...)` deterministically orders the underlying `torch.einsum` specification or `dim` list, ensuring consistent computation graphs across runs and tracing.
 - **Eager-mode Python dispatch overhead**: Every operation validates axis sets and constructs a new `NamedTensor` wrapper. For models with many small tensors and fine-grained ops, eager mode adds CPU dispatch overhead; when captured with `torch.compile`, axis-name validation and bookkeeping resolve during tracing.
 - **Contiguity and implicit memory copies**: Name-based alignment (binary broadcasting alignment, `via` trailing-axis reordering, `.tensor(*axes)` ordered export) may trigger `permute` and subsequent contiguity copies. `.tensor(*axes)` exports the requested axis order; when a downstream custom kernel such as FlashAttention or Triton requires contiguous strides, call `.contiguous()` explicitly at the native boundary.
@@ -67,7 +67,7 @@ Before calling `fn`, `x.via(fn, *args, by=(), to=None, **kwargs)` flattens all f
 
 ### `contract` and `cat` Argument Rules
 - `over` is a required keyword argument in `contract(*operands, over=...)`; pass an empty iterable (such as `over=()`) when no axes are contracted. For two-tensor Hadamard or cross-axis outer products, prefer `*`.
-- In multi-operand `contract`, a shared axis `over=D` must appear in at least 2 operands (a single operand holding `D` raises `ValueError`; for single-tensor summation, call `contract(x, over=D)` or `x.apply(torch.sum, on=D)`).
+- In multi-operand `contract`, a shared axis `over=D` must appear in at least 2 operands (if only one operand holds `D`, `ValueError` is raised; for single-tensor summation, call `contract(x, over=D)` or `x.apply(torch.sum, on=D)`).
 - Every `AxisPair` in `contract` must have length strictly equal to the number of operands and contain at least 2 real `Axis` entries; for 3+ operands, non-participating positions must include `& storch.skip`.
 - In `cat(*operands, on=..., to=None)`, when `on` is a cross-name `AxisPair` (such as `L_a & L_b`), `to=` is required to name the concatenated axis and `storch.skip` is not allowed.
 

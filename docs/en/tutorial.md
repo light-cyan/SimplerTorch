@@ -51,6 +51,19 @@ s = storch.bind(torch.tensor(3.14))
 - `x.ndim`, `x.dtype`, `x.device`: Match the underlying `torch.Tensor`.
 - `x.item()`, `bool(x)`: Delegate to the underlying tensor for extracting a Python scalar or boolean from a single-element tensor.
 
+### Axis-Preserving Lifecycle Methods: `.detach()`, `.clone()`, and `.to()`
+`NamedTensor` provides three order-independent, functional lifecycle methods that return a new `NamedTensor` preserving the original axis set and shape:
+- `x.detach()`: Detaches from the autograd graph while preserving the axis mapping.
+- `x.clone()`: Creates an independent storage copy while preserving the axis mapping and gradient flow.
+- `x.to(...)`: Delegates to the underlying `torch.Tensor.to(...)` for device and dtype conversions (supporting `dtype`, `device`, `non_blocking`, `copy`, and target tensors); when the first positional argument or the native `tensor=` keyword argument is a `NamedTensor`, it is automatically unwrapped (e.g., `mask.to(x)` or `mask.to(tensor=x)`).
+
+```python
+x_fp32 = x.to(torch.float32)       # Convert dtype while preserving axes
+mask_aligned = mask.to(x_fp32)     # Align device and dtype to another NamedTensor
+stop_grad = x.detach()             # Cut gradient tracking
+copied = x.clone()                 # Independent copy
+```
+
 ### Exit Ordering: `.tensor(*axes)`
 When returning a native `torch.Tensor` or interfacing with multi-input/multi-state black-box modules such as `nn.LSTM`, call `.tensor(*axes)` (or `.tensor([B, L, E])`, or `.tensor()` for 0-D scalars) to specify the target dimension order. The library verifies an exact 1-to-1 axis set match, permutes to the target order, and returns a native `torch.Tensor`:
 
@@ -328,6 +341,8 @@ In this 5D setup, `Q` holds `{B, L, H_kv, G, D}` while `K` and `V` hold `{B, S, 
 | `.shape` | Returns the axis-to-size mapping `dict[Axis, int]` |
 | `.ndim` / `.dtype` / `.device` | Returns the rank, dtype, and device of the underlying `torch.Tensor` |
 | `.item()` / `bool(x)` | Extract a Python scalar or boolean from a single-element tensor |
+| `.detach()` / `.clone()` | Detach from autograd or create an independent storage copy while preserving axes |
+| `.to(...)` | Delegate to `torch.Tensor.to(...)` for device and dtype conversions (auto-unwraps `NamedTensor` passed positionally or via `tensor=`) |
 | `.tensor(*axes)` | Verify exact axis set match, reorder to target sequence, and export as a native `torch.Tensor` |
 | `x[...]` | Per-axis indexing (slice `A[s]`, eliminate `A[i]`) and unified `src: dst` structural mapping (rename `A: B`, slice-and-rename `A[s]: B`, split `E: {H: 4, D: -1}`, merge `(H, D): E`, local regroup `(H, D): {G: 2, D_out: -1}`) |
 | `.unbind(on=...)` | Unbind along axis `on` into `tuple[NamedTensor, ...]` |
