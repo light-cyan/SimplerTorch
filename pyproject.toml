@@ -15,7 +15,12 @@ Documentation = "https://github.com/light-cyan/SimplerTorch/blob/main/docs/en/tu
 Issues = "https://github.com/light-cyan/SimplerTorch/issues"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "pyright"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]

@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -33,7 +34,7 @@ def contract(*operands: TensorLike, over: Axis | AxisPair | Iterable[Axis | Axis
     for item in items:
         if isinstance(item, AxisPair):
             pairs.append(item)
-        elif isinstance(item, Axis):
+        elif isinstance(item, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
             shared.append(item)
         else:
             raise TypeError(f"contract over item must be Axis or AxisPair, got {item!r}")

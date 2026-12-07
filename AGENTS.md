@@ -75,7 +75,7 @@ After all development in the current phase is complete, archive the previous pha
 - Python `>=3.12` (`.python-version`: `3.12`)
 - Runtime dependency: `torch>=2.15`
 - Build & environment: `uv` (`uv_build>=0.9,<0.14`)
-- Dev dependency: `pytest`
+- Dev dependencies: `pytest`, `pyright`
 
 ### Architecture and Modules
 > Describe the system's overall structure, principal components, their responsibilities and relationships, and key boundaries and contracts.
@@ -95,6 +95,7 @@ After all development in the current phase is complete, archive the previous pha
 ### Build and Verification Entry Points
 > List relevant commands, such as those for building, testing, analysis, running, and packaging, along with their prerequisites and output locations.
 - Run tests: `uv run pytest`
+- Type check (`src/`): `uv run pyright`
 - Build package: `uv build`
 
 ### Development Progress

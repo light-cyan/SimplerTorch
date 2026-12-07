@@ -5,6 +5,9 @@
 # Temporary verification tests
 /tests/temporary/
 
+# Build artifacts
+/dist/
+
 # Python and virtual environment
 .venv/
 __pycache__/

@@ -45,7 +45,7 @@ def as_named_tensor(x: TensorLike) -> NamedTensor:
 def _union_axes(operands: Sequence[NamedTensor]) -> list[Axis]:
     sizes: dict[Axis, tuple[int, int]] = {}
     for i, x in enumerate(operands):
-        for axis, n in zip(x._axes, x._tensor.shape):
+        for axis, n in zip(x._axes, x._tensor.shape):  # pyright: ignore[reportPrivateUsage]
             if axis in sizes:
                 j, m = sizes[axis]
                 if m != n:
@@ -56,13 +56,18 @@ def _union_axes(operands: Sequence[NamedTensor]) -> list[Axis]:
 
 
 def _is_operand(other: object) -> TypeGuard[Operand]:
-    return isinstance(other, (*_SCALAR, NamedTensor)) or (
-        isinstance(other, tuple) and len(other) == 2 and isinstance(other[0], torch.Tensor)
-    )
+    if isinstance(other, (*_SCALAR, NamedTensor)):
+        return True
+    if isinstance(other, tuple):
+        pair = cast(tuple[object, ...], other)
+        return len(pair) == 2 and isinstance(pair[0], torch.Tensor)
+    return False
 
 
 def _as_index(value: Any) -> int:
-    return value if isinstance(value, (int, torch.SymInt)) else operator.index(value)
+    if isinstance(value, torch.SymInt):
+        return cast(int, value)
+    return value if isinstance(value, int) else operator.index(value)
 
 
 def _reverse_slice_to_forward(start: int | None, stop: int | None, step: int, n: int) -> slice:
@@ -111,7 +116,7 @@ def _normalize_slice(idx: slice, n: int) -> tuple[slice, bool]:
     return slice(start, stop, step), False
 
 
-def _resolve_dst(src_prod: int, dst: Axis | Mapping[Axis, int]) -> tuple[list[Axis], list[int]]:
+def _resolve_dst(src_prod: int, dst: Axis | Mapping[object, object]) -> tuple[list[Axis], list[int]]:
     if isinstance(dst, Axis):
         return [dst], [src_prod]
     if not dst:
@@ -125,16 +130,17 @@ def _resolve_dst(src_prod: int, dst: Axis | Mapping[Axis, int]) -> tuple[list[Ax
             raise TypeError(f"target mapping key must be Axis, got {ax!r}")
         if isinstance(s, bool) or not isinstance(s, (int, torch.SymInt)):
             raise TypeError(f"target axis size must be int, got {s!r}")
-        if s == -1:
+        size = cast(int, s)
+        if size == -1:
             if inferred is not None:
                 raise ValueError(f"can infer at most one axis size, got {dict(dst)}")
             inferred = i
-        elif s < 0:
+        elif size < 0:
             raise ValueError(f"target axis size must be non-negative or -1, got {dict(dst)}")
         else:
-            known_prod *= s
+            known_prod *= size
         axes.append(ax)
-        sizes.append(s)
+        sizes.append(size)
     if inferred is not None:
         if known_prod == 0 or src_prod % known_prod != 0:
             raise ValueError(f"cannot reshape size {src_prod} into {dict(dst)}")
@@ -268,18 +274,18 @@ class NamedTensor:
         has_index = False
         flips: set[int] = set()
         seen: set[int] = set()
-        blocks: list[tuple[list[int], Axis | Mapping[Axis, int]]] = []
+        blocks: list[tuple[list[int], Axis | Mapping[object, object]]] = []
         for item in entries:
             if isinstance(item, AxisIndex):
                 if not isinstance(item.index, slice):
-                    if isinstance(item.index, bool) or not isinstance(item.index, (int, torch.SymInt)):
+                    if isinstance(item.index, bool) or not isinstance(item.index, (int, torch.SymInt)):  # pyright: ignore[reportUnnecessaryIsInstance]
                         raise TypeError(f"index on axis {item.axis} must be a slice or int, got {item.index!r}")
                     index[_claim_pos(self._axes, item.axis, seen)] = item.index
                     has_index = True
                     continue
-                raw_sources: Sequence[Axis | AxisIndex] = (item,)
-                dst: Axis | Mapping[Axis, int] = item.axis
-            elif isinstance(item, slice):
+                raw_sources: Sequence[object] = (item,)
+                dst: Axis | Mapping[object, object] = item.axis
+            elif isinstance(item, slice):  # pyright: ignore[reportUnnecessaryIsInstance]
                 if item.step is not None:
                     raise ValueError(f"structural mapping does not accept step, got {item!r}")
                 src, raw_dst = item.start, item.stop
@@ -287,13 +293,13 @@ class NamedTensor:
                     raise ValueError(f"structural mapping requires source and target around ':', got {item!r}")
                 if not isinstance(raw_dst, (Axis, Mapping)):
                     raise TypeError(f"structural mapping target must be Axis or Mapping, got {raw_dst!r}")
-                dst = raw_dst
+                dst = raw_dst if isinstance(raw_dst, Axis) else cast(Mapping[object, object], raw_dst)
                 if isinstance(src, (Axis, AxisIndex)):
                     raw_sources = (src,)
                 elif isinstance(src, Sequence) and not isinstance(src, (str, bytes)):
                     if not src:
                         raise ValueError("structural mapping source sequence cannot be empty")
-                    raw_sources = src
+                    raw_sources = cast(Sequence[object], src)
                 else:
                     raise TypeError(f"structural mapping source must be Axis, AxisIndex, or Sequence, got {src!r}")
             else:
@@ -405,7 +411,7 @@ class NamedTensor:
             dims = sorted(self._axes.index(a) for a in targets)
             out = fn(self._tensor, *args, dim=dims, **kwargs)
         if isinstance(out, tuple):
-            return tuple(self._wrap_apply(o, dims, to) for o in out)
+            return tuple(self._wrap_apply(o, dims, to) for o in cast(tuple[torch.Tensor, ...], out))
         return self._wrap_apply(out, dims, to)
 
     def _wrap_apply(self, out: torch.Tensor, dims: list[int] | None, to: Axis | None) -> NamedTensor:
@@ -470,7 +476,10 @@ class NamedTensor:
         t = self._tensor if order == list(range(len(self._axes))) else self._tensor.permute(order)
         out = fn(t.reshape([n, *by_sizes]), *args, **kwargs)
         if isinstance(out, tuple):
-            return tuple(self._wrap_via(o, n, free_sizes, out_axes, len(to_axes)) for o in out)
+            return tuple(
+                self._wrap_via(o, n, free_sizes, out_axes, len(to_axes))
+                for o in cast(tuple[torch.Tensor, ...], out)
+            )
         return self._wrap_via(out, n, free_sizes, out_axes, len(to_axes))
 
     def _wrap_via(
@@ -506,13 +515,13 @@ class NamedTensor:
         return self._apply_binary(other, lambda a, b: b * a)
 
     def __truediv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.truediv)
+        return self._apply_binary(other, lambda a, b: a / b)
 
     def __rtruediv__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b / a)
 
     def __floordiv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.floordiv)
+        return self._apply_binary(other, lambda a, b: a // b)
 
     def __rfloordiv__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b // a)
@@ -524,25 +533,25 @@ class NamedTensor:
         return self._apply_binary(other, lambda a, b: b % a)
 
     def __pow__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.pow)
+        return self._apply_binary(other, lambda a, b: a**b)
 
     def __rpow__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b**a)
 
     def __and__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.and_)
+        return self._apply_binary(other, lambda a, b: a & b)
 
     def __rand__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b & a)
 
     def __or__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.or_)
+        return self._apply_binary(other, lambda a, b: a | b)
 
     def __ror__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b | a)
 
     def __xor__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.xor)
+        return self._apply_binary(other, lambda a, b: a ^ b)
 
     def __rxor__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, lambda a, b: b ^ a)
@@ -559,8 +568,8 @@ class NamedTensor:
     def __ge__(self, other: Operand) -> NamedTensor:
         return self._apply_binary(other, operator.ge)
 
-    @overload  # type: ignore[override]
-    def __eq__(self, other: Operand) -> NamedTensor: ...
+    @overload
+    def __eq__(self, other: Operand) -> NamedTensor: ...  # pyright: ignore[reportOverlappingOverload]
     @overload
     def __eq__(self, other: object) -> bool: ...
     def __eq__(self, other: object) -> NamedTensor | bool:
@@ -568,8 +577,8 @@ class NamedTensor:
             return self._apply_binary(other, operator.eq)
         return NotImplemented
 
-    @overload  # type: ignore[override]
-    def __ne__(self, other: Operand) -> NamedTensor: ...
+    @overload
+    def __ne__(self, other: Operand) -> NamedTensor: ...  # pyright: ignore[reportOverlappingOverload]
     @overload
     def __ne__(self, other: object) -> bool: ...
     def __ne__(self, other: object) -> NamedTensor | bool:

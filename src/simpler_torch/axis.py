@@ -9,7 +9,7 @@ _AXIS_POOL: dict[str, Axis] = {}
 _PAIR_POOL: dict[tuple[str | None, ...], AxisPair] = {}
 
 
-@torch.compiler.assume_constant_result
+@torch.compiler.assume_constant_result  # pyright: ignore[reportUnknownMemberType]
 def _intern_axis(name: str) -> Axis:
     axis = _AXIS_POOL.get(name)
     if axis is None:
@@ -19,7 +19,7 @@ def _intern_axis(name: str) -> Axis:
     return axis
 
 
-@torch.compiler.assume_constant_result
+@torch.compiler.assume_constant_result  # pyright: ignore[reportUnknownMemberType]
 def _intern_pair(names: tuple[str | None, ...]) -> AxisPair:
     pair = _PAIR_POOL.get(names)
     if pair is None:
@@ -39,10 +39,10 @@ class _Skip:
 
     def __and__(self, other: Axis | _Skip | AxisPair) -> AxisPair:
         if isinstance(other, AxisPair):
-            return _intern_pair((None, *other._names))
+            return _intern_pair((None, *other._names))  # pyright: ignore[reportPrivateUsage]
         if isinstance(other, Axis):
             return _intern_pair((None, other.name))
-        if isinstance(other, _Skip):
+        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
             return _intern_pair((None, None))
         return NotImplemented
 
@@ -79,10 +79,10 @@ class Axis:
 
     def __and__(self, other: Axis | _Skip | AxisPair) -> AxisPair:
         if isinstance(other, AxisPair):
-            return _intern_pair((self.name, *other._names))
+            return _intern_pair((self.name, *other._names))  # pyright: ignore[reportPrivateUsage]
         if isinstance(other, Axis):
             return _intern_pair((self.name, other.name))
-        if isinstance(other, _Skip):
+        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
             return _intern_pair((self.name, None))
         return NotImplemented
 
@@ -96,7 +96,7 @@ class AxisPair:
     _names: tuple[str | None, ...]
 
     def __new__(cls, *items: Axis | _Skip) -> AxisPair:
-        return _intern_pair(tuple(None if a is skip else a.name for a in items))
+        return _intern_pair(tuple(None if isinstance(a, _Skip) else a.name for a in items))
 
     def __setattr__(self, attr: str, value: object) -> NoReturn:
         raise AttributeError(f"AxisPair is immutable; cannot set attribute {attr!r}")
@@ -115,7 +115,7 @@ class AxisPair:
             return _intern_pair((*self._names, *other._names))
         if isinstance(other, Axis):
             return _intern_pair((*self._names, other.name))
-        if isinstance(other, _Skip):
+        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
             return _intern_pair((*self._names, None))
         return NotImplemented
 
