@@ -155,54 +155,6 @@ def test_unbind() -> None:
     assert torch.equal(unbind((raw, [B, L, D]), B)[0].tensor(L, D), raw[0])
 
 
-def test_merge() -> None:
-    raw = torch.randn(2, 4, 3, 5)
-    x = bind(raw, B, H, L, D)
-    out = x.merge(by=[H, D], to=E)
-    assert out.shape == {B: 2, E: 20, L: 3}
-    assert torch.equal(out.tensor(B, L, E), raw.permute(0, 2, 1, 3).reshape(2, 3, 20))
-    rev = x.merge(by=(D, H), to=E)
-    assert torch.equal(rev.tensor(B, L, E), raw.permute(0, 2, 3, 1).reshape(2, 3, 20))
-    assert torch.equal(x.merge(by=L, to=S).tensor(B, H, S, D), raw)
-    assert torch.equal(x.merge(by=[L], to=S).tensor(B, H, S, D), raw)
-    with pytest.raises(ValueError):
-        x.merge(by=[], to=E)
-    with pytest.raises(ValueError):
-        x.merge(by=[H, H], to=E)
-    empty = bind(torch.randn(2, 0, 3), B, H, D).merge(by=[H, D], to=E)
-    assert empty.shape == {B: 2, E: 0}
-
-
-def test_split() -> None:
-    raw = torch.randn(2, 3, 20)
-    x = bind(raw, B, L, E)
-    out = x.split(on=E, to={H: 4, D: -1})
-    assert out.shape == {B: 2, L: 3, H: 4, D: 5}
-    assert torch.equal(out.tensor(B, L, H, D), raw.reshape(2, 3, 4, 5))
-    swapped = x.split(on=E, to={D: 5, H: 4})
-    assert torch.equal(swapped.tensor(B, L, D, H), raw.reshape(2, 3, 5, 4))
-    with pytest.raises(ValueError):
-        x.split(on=E, to={})
-
-    # Zero-length other dimension must still validate and infer strictly on `on`.
-    empty_batch = bind(torch.empty(0, 12), B, E)
-    with pytest.raises(ValueError):
-        empty_batch.split(on=E, to={H: 3, D: 5})
-    inferred = empty_batch.split(on=E, to={H: 3, D: -1})
-    assert inferred.shape == {B: 0, H: 3, D: 4}
-
-    zero_axis = bind(torch.empty(2, 0), B, E)
-    assert zero_axis.split(on=E, to={H: 3, D: -1}).shape == {B: 2, H: 3, D: 0}
-    with pytest.raises(ValueError):
-        zero_axis.split(on=E, to={H: 0, D: -1})
-    with pytest.raises(ValueError):
-        x.split(on=E, to={H: -1, D: -1})
-    with pytest.raises(ValueError):
-        x.split(on=E, to={H: -2, D: 10})
-    with pytest.raises(TypeError):
-        x.split(on=E, to={H: True, D: 20})
-
-
 def test_where() -> None:
     q_pos = bind(torch.arange(3), L)
     k_pos = bind(torch.arange(4), S)

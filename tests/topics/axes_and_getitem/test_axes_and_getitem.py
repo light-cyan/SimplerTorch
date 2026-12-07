@@ -414,14 +414,114 @@ def test_getitem_dunder_index_objects() -> None:
         x[B[torch.tensor(True)]]  # type: ignore[index]
 
 
+def test_getitem_structural_mappings() -> None:
+    B, H, L, S, D, E, G, D_out = Axes("B H L S D E G D_out")
+    raw = torch.randn(2, 4, 3, 5)
+    x = bind(raw, B, H, L, D)
+
+    assert torch.equal(x[[H, D]:E].tensor(B, L, E), raw.permute(0, 2, 1, 3).reshape(2, 3, 20))
+    assert torch.equal(x[(D, H):E].tensor(B, L, E), raw.permute(0, 2, 3, 1).reshape(2, 3, 20))
+    assert torch.equal(x[Axes("H D"):E].tensor(B, L, E), raw.permute(0, 2, 1, 3).reshape(2, 3, 20))
+    assert torch.equal(x[(L,):S].tensor(B, H, S, D), raw)
+    assert torch.equal(x[[L]:S].tensor(B, H, S, D), raw)
+    assert torch.equal(x[(H, D):H].tensor(B, L, H), raw.permute(0, 2, 1, 3).reshape(2, 3, 20))
+    assert torch.equal(
+        x[(H[1:3], D[::-1]):E].tensor(B, L, E),
+        raw[:, 1:3, :, :].flip(3).permute(0, 2, 1, 3).reshape(2, 3, 10),
+    )
+
+    raw_e = torch.randn(2, 3, 20)
+    y = bind(raw_e, B, L, E)
+    assert torch.equal(y[E:{S: 20}].tensor(B, L, S), raw_e)
+    assert torch.equal(y[E:{S: -1}].tensor(B, L, S), raw_e)
+    assert torch.equal(y[E:{H: 4, D: -1}].tensor(B, L, H, D), raw_e.reshape(2, 3, 4, 5))
+    assert torch.equal(y[E:{D: 5, H: 4}].tensor(B, L, D, H), raw_e.reshape(2, 3, 5, 4))
+    assert torch.equal(y[E:{E: 4, D: -1}].tensor(B, L, E, D), raw_e.reshape(2, 3, 4, 5))
+    assert torch.equal(y[E[4:16]:{H: 3, D: -1}].tensor(B, L, H, D), raw_e[:, :, 4:16].reshape(2, 3, 3, 4))
+    assert torch.equal(
+        y[E[::-2]:{H: 2, D: -1}].tensor(B, L, H, D),
+        _expected_slice(raw_e, 2, slice(None, None, -2)).reshape(2, 3, 2, 5),
+    )
+
+    assert torch.equal(x[(H, D):{G: 2, D_out: -1}].tensor(B, L, G, D_out), raw.permute(0, 2, 1, 3).reshape(2, 3, 2, 10))
+    assert torch.equal(
+        x[(H[:2], D[::-1]):{G: 2, D_out: -1}].tensor(B, L, G, D_out),
+        raw[:, :2, :, :].flip(3).permute(0, 2, 1, 3).reshape(2, 3, 2, 5),
+    )
+
+
+def test_getitem_order_equivalence() -> None:
+    A, B, C, D, X, Y, H, L, S, G, D_out = Axes("A B C D X Y H L S G D_out")
+    raw = torch.randn(2, 4, 3, 6)
+    x = bind(raw, B, H, L, D)
+    a = x[B[1], L[::-1]:S, (D, H[:2]):{G: 2, D_out: -1}]
+    b = x[(D, H[:2]):{G: 2, D_out: -1}, B[1], L[::-1]:S]
+    assert a.shape == b.shape == {S: 3, G: 2, D_out: 6}
+    assert torch.equal(a.tensor(S, G, D_out), b.tensor(S, G, D_out))
+    expected = raw[1, :2, :, :].flip(1).permute(1, 2, 0).reshape(3, 2, 6)
+    assert torch.equal(a.tensor(S, G, D_out), expected)
+
+    w = bind(torch.randn(2, 3, 4, 5), A, B, C, D)
+    p = w[(A, C):X, (B, D):Y]
+    q = w[(B, D):Y, (A, C):X]
+    assert p.shape == q.shape == {X: 8, Y: 15}
+    assert torch.equal(p.tensor(X, Y), q.tensor(X, Y))
+
+
+def test_getitem_zero_length_mappings() -> None:
+    B, H, D, E, G, D_out = Axes("B H D E G D_out")
+    assert bind(torch.empty(2, 0, 3), B, H, D)[(H, D):E].shape == {B: 2, E: 0}
+    assert bind(torch.empty(2, 0, 4), B, H, D)[(H, D):{G: 2, D_out: -1}].shape == {B: 2, G: 2, D_out: 0}
+
+    empty_batch = bind(torch.empty(0, 12), B, E)
+    assert empty_batch[E:{H: 3, D: -1}].shape == {B: 0, H: 3, D: 4}
+    with pytest.raises(ValueError):
+        empty_batch[E:{H: 3, D: 5}]
+
+    zero_axis = bind(torch.empty(2, 0), B, E)
+    assert zero_axis[E:{H: 3, D: -1}].shape == {B: 2, H: 3, D: 0}
+    assert zero_axis[E:{H: 3, D: 0}].shape == {B: 2, H: 3, D: 0}
+    with pytest.raises(ValueError):
+        zero_axis[E:{H: 0, D: -1}]
+
+
 def test_getitem_errors() -> None:
-    B, L, H, L_pred = Axes("B L H L_pred")
+    B, L, H, D, E, S, L_pred = Axes("B L H D E S L_pred")
     x = bind(torch.randn(8, 16, 4), B, L, H)
-    with pytest.raises(ValueError):
-        x[L[0]:L_pred]
-    with pytest.raises(ValueError):
-        x[L[:2], L[3:]]
-    with pytest.raises(ValueError):
-        x[L:B]
-    with pytest.raises(TypeError):
-        x[B[True]]
+    for bad_val in (
+        slice(L, S, 1),
+        slice(None, S),
+        slice(L, None),
+        slice(None, None),
+        slice(L[0], L_pred),
+        slice((L[0], H), E),
+        slice((), E),
+        slice([], E),
+        (L[:2], L[3:]),
+        slice((H, H), E),
+        (slice((H, L), E), H[:2]),
+        slice(E, S),
+        slice(L, {}),
+        slice(L, {S: 15}),
+        slice(L, {H: -1, D: -1}),
+        slice(L, {H: -2, D: 8}),
+        slice(L, {H: 3, D: -1}),
+        slice(L, {H: 3, D: 5}),
+        slice(L, B),
+        slice(L, {B: 4, D: -1}),
+        (slice(L, D), slice(H, D)),
+    ):
+        with pytest.raises(ValueError):
+            x[bad_val]  # type: ignore[index]
+    for bad_type in (
+        B[True],
+        123,
+        slice({L, H}, E),
+        slice("LH", E),
+        slice((L, 1), E),
+        slice(L, [H, D]),
+        slice(L, {"H": 4}),
+        slice(L, {H: True, D: 16}),
+    ):
+        with pytest.raises(TypeError):
+            x[bad_type]  # type: ignore[index]

@@ -33,9 +33,9 @@ def test_design_doc_comprehensive_example() -> None:
     w_v = (w_v_raw, [In, Out])
 
     x_kv = x[L:S]
-    Q = contract(x, w_q, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
-    K_new = contract(x_kv, w_k, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
-    V_new = contract(x_kv, w_v, over=E & In)[Out:E].split(on=E, to={H: 4, D: -1})
+    Q = contract(x, w_q, over=E & In)[Out: {H: 4, D: -1}]
+    K_new = contract(x_kv, w_k, over=E & In)[Out: {H: 4, D: -1}]
+    V_new = contract(x_kv, w_v, over=E & In)[Out: {H: 4, D: -1}]
 
     k_cache = (k_cache_raw, [B, H, S, D])
     v_cache = (v_cache_raw, [B, H, S, D])
@@ -52,7 +52,7 @@ def test_design_doc_comprehensive_example() -> None:
     raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D]) + attn_bias
     scores = where(causal_mask, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, over=S).merge(by=(H, D), to=E)
+    out = contract(attn, V, over=S)[(H, D): E]
     out_tensor = out.tensor(B, L, E)
 
     # Independent native reference.
@@ -69,18 +69,22 @@ def test_design_doc_comprehensive_example() -> None:
 
 
 def _all_ops_pipeline(a_raw: torch.Tensor, b_raw: torch.Tensor, mask_raw: torch.Tensor, ln: nn.LayerNorm) -> torch.Tensor:
-    B1, L1, S1, K1, T1, M1, N1 = Axes("Cmp_B1", "Cmp_L1", "Cmp_S1", "Cmp_K1", "Cmp_T1", "Cmp_M1", "Cmp_N1")
+    B1, L1, S1, K1, T1, M1, N1, G1, D1, P1 = Axes(
+        "Cmp_B1 Cmp_L1 Cmp_S1 Cmp_K1 Cmp_T1 Cmp_M1 Cmp_N1 Cmp_G1 Cmp_D1 Cmp_P1"
+    )
     a = bind(a_raw, B1, L1, S1).via(ln, by=S1)
     b = bind(b_raw, B1, S1, L1)
     stacked = stack(a, b, to=T1)
     u0, u1 = unbind(stacked, T1)
     c = cat(u0, u1[L1:K1], on=L1 & K1, to=M1)
     vals, _ = c.apply(torch.topk, 2, on=M1, to=N1)
-    rev = vals[N1[::-1], S1[::-1]]
-    swapped = rev[N1:S1, S1:N1]
+    # Exercise unified [] structural mappings: split, merge-split, negative-step slice, and swap.
+    split_s = vals[S1: {G1: 2, D1: -1}]
+    regrouped = split_s[(N1[::-1], G1): P1, D1[::-1]]
+    swapped = regrouped[P1: D1, D1: P1]
     cond = bind(mask_raw, B1)
     selected = where(cond, swapped + 1.0, -swapped)
-    reduced = selected.apply(torch.sum, on={N1, S1})
+    reduced = selected.apply(torch.sum, on={P1, D1})
     return reduced.tensor(B1)
 
 

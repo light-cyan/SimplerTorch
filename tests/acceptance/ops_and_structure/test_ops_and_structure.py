@@ -1,4 +1,4 @@
-"""Acceptance tests for contract, cat, stack, unbind, merge, split, where, apply, and via.
+"""Acceptance tests for contract, cat, stack, unbind, where, apply, and via.
 
 Requirement reference: design/named-tensor-design.md
 - Section: 维度收缩、结构变换与条件选择算子
@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, AxisPair, bind, cat, contract, skip, stack, unbind, where
+from simpler_torch import Axes, AxisPair, NamedTensor, bind, cat, contract, skip, stack, unbind, where
 
 B, L, S, H, D, D_v, E, In, Out, T, L_a, L_b, S_all, S_top, K, C_in, C_out, H_sp, W_sp = Axes(
     "Op_B", "Op_L", "Op_S", "Op_H", "Op_D", "Op_D_v", "Op_E", "Op_In", "Op_Out", "Op_T",
@@ -212,50 +212,16 @@ def test_stack_and_unbind_edge_cases() -> None:
         bind(torch.randn(2, 3), B, L).unbind(S)
 
 
-# --- merge & split ---
+# --- removed merge & split methods ---
 
-def test_merge_and_split_semantics() -> None:
-    """Requirement: merge flattens ordered `by` sequence or single Axis (supporting 0-length and Axes); split expands mapping order."""
-    raw = torch.randn(2, 4, 3, 5)
-    x = bind(raw, B, H, L, D)
+def test_merge_and_split_removed_from_api() -> None:
+    """Requirement: merge and split are removed from NamedTensor and top-level API, unified into __getitem__."""
+    import simpler_torch
 
-    merged = x.merge(by=Axes("Op_D", "Op_H"), to=E)
-    assert merged.shape == {B: 2, E: 20, L: 3}
-    assert torch.equal(merged.tensor(B, L, E), raw.permute(0, 2, 3, 1).reshape(2, 3, 20))
-
-    # Single Axis `by` degenerates to axis rename.
-    assert x.merge(by=H, to=K).shape == {B: 2, K: 4, L: 3, D: 5}
-
-    # Reusing one of merged axes as `to` is valid.
-    reused = x.merge(by=[H, D], to=H)
-    assert reused.shape == {B: 2, H: 20, L: 3}
-
-    # 0-length axis merge and split with -1 inference.
-    z = bind(torch.zeros(2, 0, 5), B, H, D).merge(by=[H, D], to=E)
-    assert z.shape == {B: 2, E: 0}
-    z_split = z.split(on=E, to={H: 4, D: -1})
-    assert z_split.shape == {B: 2, H: 4, D: 0}
-
-    # Split reusing `on` name is valid.
-    sp = merged.split(on=E, to={E: 4, K: -1})
-    assert sp.shape == {B: 2, E: 4, K: 5, L: 3}
-
-    # Collisions and empty validation.
-    with pytest.raises(ValueError):
-        x.merge(by=[], to=E)
-    with pytest.raises(ValueError):
-        x.merge(by=[H, D], to=B)
-    with pytest.raises(ValueError):
-        merged.split(on=E, to={})
-    with pytest.raises(ValueError):
-        merged.split(on=E, to={B: 4, K: -1})
-
-
-def test_merge_rejects_duplicate_axes_with_value_error() -> None:
-    """Requirement: Duplicate axes in merge(by=...) are rejected with ValueError."""
-    x = bind(torch.randn(2, 4, 3), B, H, L)
-    with pytest.raises(ValueError):
-        x.merge(by=[H, H], to=E)
+    assert not hasattr(NamedTensor, "merge")
+    assert not hasattr(NamedTensor, "split")
+    assert not hasattr(simpler_torch, "merge")
+    assert not hasattr(simpler_torch, "split")
 
 
 # --- where ---

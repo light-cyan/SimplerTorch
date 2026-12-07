@@ -90,6 +90,60 @@ def _reverse_slice_to_forward(start: int | None, stop: int | None, step: int, n:
     return slice(lo, hi, k)
 
 
+def _claim_pos(axes: list[Axis], axis: Axis, seen: set[int]) -> int:
+    pos = axes.index(axis)
+    if pos in seen:
+        raise ValueError(f"axis {axis} is specified more than once")
+    seen.add(pos)
+    return pos
+
+
+def _normalize_slice(idx: slice, n: int) -> tuple[slice, bool]:
+    start = None if idx.start is None else _as_index(idx.start)
+    stop = None if idx.stop is None else _as_index(idx.stop)
+    step = None if idx.step is None else _as_index(idx.step)
+    if step == 0:
+        raise ValueError("slice step cannot be zero")
+    if step is not None and step < 0:
+        return _reverse_slice_to_forward(start, stop, step, n), True
+    if step is not None and step > 1:
+        step = torch.sym_min(step, torch.sym_max(n, 1))
+    return slice(start, stop, step), False
+
+
+def _resolve_dst(src_prod: int, dst: Axis | Mapping[Axis, int]) -> tuple[list[Axis], list[int]]:
+    if isinstance(dst, Axis):
+        return [dst], [src_prod]
+    if not dst:
+        raise ValueError("structural mapping target cannot be empty")
+    axes: list[Axis] = []
+    sizes: list[int] = []
+    inferred: int | None = None
+    known_prod = 1
+    for i, (ax, s) in enumerate(dst.items()):
+        if not isinstance(ax, Axis):
+            raise TypeError(f"target mapping key must be Axis, got {ax!r}")
+        if isinstance(s, bool) or not isinstance(s, (int, torch.SymInt)):
+            raise TypeError(f"target axis size must be int, got {s!r}")
+        if s == -1:
+            if inferred is not None:
+                raise ValueError(f"can infer at most one axis size, got {dict(dst)}")
+            inferred = i
+        elif s < 0:
+            raise ValueError(f"target axis size must be non-negative or -1, got {dict(dst)}")
+        else:
+            known_prod *= s
+        axes.append(ax)
+        sizes.append(s)
+    if inferred is not None:
+        if known_prod == 0 or src_prod % known_prod != 0:
+            raise ValueError(f"cannot reshape size {src_prod} into {dict(dst)}")
+        sizes[inferred] = src_prod // known_prod
+    elif known_prod != src_prod:
+        raise ValueError(f"cannot reshape size {src_prod} into {dict(dst)}")
+    return axes, sizes
+
+
 class NamedTensor:
     _tensor: torch.Tensor
     _axes: list[Axis]
@@ -172,109 +226,85 @@ class NamedTensor:
     def __getitem__(self, items: SubscriptItem | tuple[SubscriptItem, ...]) -> NamedTensor:
         entries = items if isinstance(items, tuple) else (items,)
         index: list[int | slice] = [slice(None)] * len(self._axes)
-        renames: dict[int, Axis] = {}
+        has_index = False
         flips: set[int] = set()
         seen: set[int] = set()
+        blocks: list[tuple[list[int], Axis | Mapping[Axis, int]]] = []
         for item in entries:
-            new: Axis | None = None
-            if isinstance(item, slice):
+            if isinstance(item, AxisIndex):
+                if not isinstance(item.index, slice):
+                    if isinstance(item.index, bool) or not isinstance(item.index, (int, torch.SymInt)):
+                        raise TypeError(f"index on axis {item.axis} must be a slice or int, got {item.index!r}")
+                    index[_claim_pos(self._axes, item.axis, seen)] = item.index
+                    has_index = True
+                    continue
+                raw_sources: Sequence[Axis | AxisIndex] = (item,)
+                dst: Axis | Mapping[Axis, int] = item.axis
+            elif isinstance(item, slice):
                 if item.step is not None:
-                    raise ValueError(f"rename syntax does not accept step, got {item!r}")
-                source, new = item.start, item.stop
-                if new is None:
-                    raise ValueError(f"rename requires a target Axis after ':', got {item!r}")
-                if isinstance(source, AxisIndex):
-                    if not isinstance(source.index, slice):
-                        raise ValueError(
-                            f"renaming {source.axis} to {new} requires a slice index, got {source.index!r}"
-                        )
-                    axis, idx = source.axis, source.index
+                    raise ValueError(f"structural mapping does not accept step, got {item!r}")
+                src, raw_dst = item.start, item.stop
+                if src is None or raw_dst is None:
+                    raise ValueError(f"structural mapping requires source and target around ':', got {item!r}")
+                if not isinstance(raw_dst, (Axis, Mapping)):
+                    raise TypeError(f"structural mapping target must be Axis or Mapping, got {raw_dst!r}")
+                dst = raw_dst
+                if isinstance(src, (Axis, AxisIndex)):
+                    raw_sources = (src,)
+                elif isinstance(src, Sequence) and not isinstance(src, (str, bytes)):
+                    if not src:
+                        raise ValueError("structural mapping source sequence cannot be empty")
+                    raw_sources = src
                 else:
-                    axis, idx = source, slice(None)
+                    raise TypeError(f"structural mapping source must be Axis, AxisIndex, or Sequence, got {src!r}")
             else:
-                axis, idx = item.axis, item.index
-                if not isinstance(idx, slice) and (isinstance(idx, bool) or not isinstance(idx, (int, torch.SymInt))):
-                    raise TypeError(f"index on axis {axis} must be a slice or int, got {idx!r}")
-            pos = self._axes.index(axis)
-            if pos in seen:
-                raise ValueError(f"axis {axis} is specified more than once")
-            seen.add(pos)
-            if isinstance(idx, slice):
-                start = None if idx.start is None else _as_index(idx.start)
-                stop = None if idx.stop is None else _as_index(idx.stop)
-                step = None if idx.step is None else _as_index(idx.step)
-                if step == 0:
-                    raise ValueError("slice step cannot be zero")
-                if step is not None and step < 0:
-                    idx = _reverse_slice_to_forward(start, stop, step, self._tensor.shape[pos])
-                    flips.add(pos)
+                raise TypeError(f"subscript item must be AxisIndex or structural mapping, got {item!r}")
+            src_pos: list[int] = []
+            for s_item in raw_sources:
+                if isinstance(s_item, Axis):
+                    axis, s = s_item, None
+                elif isinstance(s_item, AxisIndex):
+                    if not isinstance(s_item.index, slice):
+                        raise ValueError(f"mapping source {s_item.axis} requires a slice index, got {s_item.index!r}")
+                    axis, s = s_item.axis, s_item.index
                 else:
-                    if step is not None and step > 1:
-                        step = torch.sym_min(step, torch.sym_max(self._tensor.shape[pos], 1))
-                    idx = slice(start, stop, step)
-            index[pos] = idx
-            if new is not None:
-                renames[pos] = new
-        t = self._tensor[tuple(index)]
-        axes: list[Axis] = []
-        flip_dims: list[int] = []
-        for p, a in enumerate(self._axes):
-            if isinstance(index[p], slice):
-                if p in flips:
-                    flip_dims.append(len(axes))
-                axes.append(renames.get(p, a))
-        if flip_dims:
-            t = torch.flip(t, dims=flip_dims)
-        return NamedTensor(t, axes)
-
-    def merge(self, by: Axis | Sequence[Axis], to: Axis) -> NamedTensor:
-        sources = _as_axis_list(by)
-        if not sources:
-            raise ValueError("merge requires at least one axis in by")
-        if len(set(sources)) != len(sources):
-            raise ValueError(f"duplicate axes {sources} in merge")
-        pos = [self._axes.index(a) for a in sources]
-        first = min(pos)
-        before = [p for p in range(first) if p not in pos]
-        after = [p for p in range(first, len(self._axes)) if p not in pos]
-        size = self._tensor.shape
-        t = self._tensor.permute(before + pos + after)
-        shape = [size[p] for p in before] + [math.prod([size[p] for p in pos])] + [size[p] for p in after]
-        axes = [self._axes[p] for p in before] + [to] + [self._axes[p] for p in after]
-        return NamedTensor(t.reshape(shape), axes)
-
-    def split(self, on: Axis, to: Mapping[Axis, int]) -> NamedTensor:
-        if not to:
-            raise ValueError("split requires at least one target axis in to")
-        pos = self._axes.index(on)
-        dim_size = self._tensor.shape[pos]
-        target_sizes = list(to.values())
-        inferred_idx: int | None = None
-        known_prod = 1
-        for i, s in enumerate(target_sizes):
-            if isinstance(s, bool):
-                raise TypeError(f"split target size must be int, got {s!r}")
-            if s == -1:
-                if inferred_idx is not None:
-                    raise ValueError(f"split can infer at most one axis size, got {dict(to)}")
-                inferred_idx = i
-            elif s < 0:
-                raise ValueError(f"split target size must be non-negative or -1, got {dict(to)}")
-            else:
-                known_prod *= s
-        if inferred_idx is not None:
-            if known_prod == 0 or dim_size % known_prod != 0:
-                raise ValueError(f"cannot split axis {on} of size {dim_size} into {dict(to)}")
-            target_sizes[inferred_idx] = dim_size // known_prod
-        elif known_prod != dim_size:
-            raise ValueError(f"cannot split axis {on} of size {dim_size} into {dict(to)}")
-        axes = list(self._axes)
-        axes[pos : pos + 1] = to.keys()
-        if len(set(axes)) != len(axes):
-            raise ValueError(f"duplicate axes {axes} after splitting {on} into {list(to)}")
-        shape = list(self._tensor.shape)
-        shape[pos : pos + 1] = target_sizes
-        return NamedTensor(self._tensor.reshape(shape), axes)
+                    raise TypeError(f"mapping source element must be Axis or AxisIndex, got {s_item!r}")
+                pos = _claim_pos(self._axes, axis, seen)
+                if s is not None:
+                    norm, flip = _normalize_slice(s, self._tensor.shape[pos])
+                    index[pos] = norm
+                    has_index = True
+                    if flip:
+                        flips.add(pos)
+                src_pos.append(pos)
+            blocks.append((src_pos, dst))
+        for pos, axis in enumerate(self._axes):
+            if pos not in seen:
+                blocks.append(([pos], axis))
+        t = self._tensor[tuple(index)] if has_index else self._tensor
+        surviving = [p for p, idx in enumerate(index) if isinstance(idx, slice)]
+        if flips:
+            t = torch.flip(t, dims=[i for i, p in enumerate(surviving) if p in flips])
+        orig_to_surv = {p: i for i, p in enumerate(surviving)}
+        surv_blocks = [([orig_to_surv[p] for p in src_pos], dst) for src_pos, dst in blocks]
+        surv_blocks.sort(key=lambda b: min(b[0]))
+        perm: list[int] = []
+        out_axes: list[Axis] = []
+        out_shape: list[int] = []
+        reshape = False
+        for src_dims, dst in surv_blocks:
+            src_prod = t.shape[src_dims[0]] if len(src_dims) == 1 else math.prod([t.shape[q] for q in src_dims])
+            dst_axes, dst_sizes = _resolve_dst(src_prod, dst)
+            perm.extend(src_dims)
+            out_axes.extend(dst_axes)
+            out_shape.extend(dst_sizes)
+            if len(src_dims) != 1 or len(dst_sizes) != 1:
+                reshape = True
+        if perm != list(range(len(surviving))):
+            t = t.permute(perm)
+        if reshape:
+            t = t.reshape(out_shape)
+        return NamedTensor(t, out_axes)
 
     def unbind(self, on: Axis) -> tuple[NamedTensor, ...]:
         pos = self._axes.index(on)

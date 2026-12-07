@@ -22,9 +22,9 @@ def named_attention(
     B, L, S, H, D, E, In, Out = Axes("B L S H D E In Out")
     x = bind(x_raw, B, L, E)
     x_kv = x[L:S]
-    Q = contract(x, (w_q, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    K_new = contract(x_kv, (w_k, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
-    V_new = contract(x_kv, (w_v, [In, Out]), over=E & In)[Out:E].split(on=E, to={H: N_HEADS, D: -1})
+    Q = contract(x, (w_q, [In, Out]), over=E & In)[Out: {H: N_HEADS, D: -1}]
+    K_new = contract(x_kv, (w_k, [In, Out]), over=E & In)[Out: {H: N_HEADS, D: -1}]
+    V_new = contract(x_kv, (w_v, [In, Out]), over=E & In)[Out: {H: N_HEADS, D: -1}]
     K = cat((k_cache_raw, [B, H, S, D]), K_new, on=S)
     V = cat((v_cache_raw, [B, H, S, D]), V_new, on=S)
     n_total = K.shape[S]
@@ -33,7 +33,7 @@ def named_attention(
     raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D])
     scores = where(q_pos >= k_pos, raw_scores, -math.inf)
     attn = scores.apply(F.softmax, on=S)
-    out = contract(attn, V, over=S).merge(by=(H, D), to=E)
+    out = contract(attn, V, over=S)[(H, D): E]
     return out.tensor(B, L, E)
 
 
@@ -133,7 +133,7 @@ def test_via_module_forward_and_backward_matches_native() -> None:
 def compiled_block(x_raw: torch.Tensor, w_raw: torch.Tensor, bias_raw: torch.Tensor) -> torch.Tensor:
     Bc, Lc, Sc, Hc, Dc, Ec, Inc, Outc = Axes("Bc Lc Sc Hc Dc Ec Inc Outc")
     x = bind(x_raw, Bc, Lc, Ec)
-    q = contract(x, (w_raw, [Inc, Outc]), over=Ec & Inc)[Outc:Ec].split(on=Ec, to={Hc: 2, Dc: -1})
+    q = contract(x, (w_raw, [Inc, Outc]), over=Ec & Inc)[Outc: {Hc: 4, Dc: -1}][(Hc, Dc): {Hc: 2, Dc: -1}]
     k = q[Lc[::-1]:Sc]
     scores = contract(q, k, over=Dc) + bind(bias_raw, Lc, Sc)[Lc[:6], Sc[8:2:-1]]
     q_pos = bind(torch.arange(6, device=x_raw.device), Lc)
@@ -182,7 +182,7 @@ class DynamicNamedModel(nn.Module):
         Bd, Ld, Sd, Hd, Dd, Ed = Axes("Bd Ld Sd Hd Dd Ed")
         x = bind(x_raw, Bd, Ld, Ed)
         h = x.via(self.ln, by=Ed).via(self.fc, by=Ed)
-        q = h.split(on=Ed, to={Hd: 2, Dd: -1})
+        q = h[Ed: {Hd: 2, Dd: -1}]
         k = q[Ld[::-1]:Sd]
         v = q
         # 3-operand contraction combining shared axis, skip-padded AxisPair, and set `over=`

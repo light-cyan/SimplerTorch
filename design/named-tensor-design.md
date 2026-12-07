@@ -4,7 +4,7 @@
 `simpler-torch` 以运行时维度对象（`Axis`）作为张量维度的唯一标识，将多维张量运算建立在具名维度集合与键值映射的关系代数之上，并把线性内存的位置顺序收拢至进出原生 `torch.Tensor` 的边界：
 - **内部集合映射，边界显式定序**：在 `simpler-torch` 体系内部，张量的维度形态由维度集合 `frozenset[Axis]` 与长度字典 `dict[Axis, int]` 表征，所有算子均通过 `Axis` 身份直接定位目标维度；位置顺序仅在入口绑定（`bind(tensor, B, L, E)`、`NamedTensor(tensor, B, L, E)` 或 `(tensor, [B, L, E])`）、末尾维模块桥接（`x.via(...)`）与出口导出（`x.tensor(B, L, E)`）边界显式指定。
 - **维度角色与瞬时长度解耦，同算子对齐严格等长**：`Axis` 标识特定张量上某一维度的语义角色，单轴切片、同名拼接与变长算子均可沿用原维度名承载更新后的长度；而在同一次多张量运算中，各操作数共有的同名维度或显式配对维度长度必须严格相等（即便长度为 `1` 也严格校验），跨维度广播完全通过对缺失维度自动扩展外积完成。
-- **显式 `over=`、`on=`、`by=` 与 `to=` 维度流转**：跨操作数求和缩并消去的无序指标集通过 `over=` 指定（`contract`）；在现有轴上执行归约、拼接、拆解与单轴拆分的无序目标维度通过 `on=` 指定（`apply`、`cat`、`unbind`、`split`；跨操作数异名配对均通过 `&` 构造 `AxisPair`，多轴场景统一接受任意 `Iterable`，天然支持集合运算）；依赖物理排布次序的源维度序列通过 `by=` 指定有序 `Sequence`（`merge`、`via`）；所有生成、拆分、合并或换绑结果维度的操作统一通过 `to=` 绑定目标维度。
+- **显式 `over=`、`on=`、`by=` 与 `to=` 维度流转**：跨操作数求和缩并消去的无序指标集通过 `over=` 指定（`contract`）；在现有轴上执行归约、拼接与拆解的无序目标维度通过 `on=` 指定（`apply`、`cat`、`unbind`；跨操作数异名配对均通过 `&` 构造 `AxisPair`，多轴场景统一接受任意 `Iterable`，天然支持集合运算）；依赖物理排布次序的源维度序列通过 `by=` 指定有序 `Sequence`（`via`）；生成或换绑结果维度的操作统一通过 `to=` 绑定目标维度。
 - **宽进严出与零侵入生态桥接**：多张量函数与二元运算符直接接受 `NamedTensor` 实例或 `(tensor, axes)` 原生二元组并统一返回 `NamedTensor`；通过 `apply` 与 `via` 无侵入桥接 `torch.nn.functional` 函数与原生 `torch.nn.Module` 模块，底层直接映射为原生 PyTorch 算子内核，天然支持 `autograd` 自动求导与 `torch.compile` 整图捕获。
 
 
@@ -63,17 +63,19 @@ raw_b_e_l = x.tensor(B, E, L)                                  # shape=(8, 256, 
 
 ## 按轴下标变换 `[]`
 
-### 四类局部维度操作
-下标操作 `x[...]`（支持传入单项或逗号分隔的多项）专职对括号内指定的维度执行按名局部变换，其余维度自动原样保留。括号内每一项对应一个待操作的源维度，各项书写先后顺序完全等价（单次 `[]` 中重复指定同一源维度时抛出 `ValueError`）：
-1. **维度改名 `old_ax: new_ax`**（如 `x[L: S]`）：零拷贝将维度 `old_ax` 换绑为 `new_ax`。支持单次同时改名多个维度，包括直接对称互换两个维度名（如 `attn[L: S, S: L]`）。
-2. **按轴切片 `ax[s]`**（如 `x[L[:10]]`、`x[S[::-1]]`）：对维度 `ax` 施加正步长或负步长切片，结果维度保留原名 `ax`。
-3. **单点消维索引 `ax[i]`**（如 `x[B[0]]`、`x[L[-1]]`）：在维度 `ax` 上按整数下标 `i` 取值，并从结果维度集合中消去 `ax`。
-4. **切片同时改名 `ax[s]: new_ax`**（如 `logits[L[:-1]: L_pred]`）：对维度 `ax` 执行切片 `s` 的同时将结果维度绑定为 `new_ax`（仅适用于切片下标；若冒号左侧为单点整数索引则抛出 `ValueError`）。
-
-若改名后的维度与张量保留的其他维度重名，由构造校验抛出 `ValueError`。
+### 局部索引与结构映射
+下标操作 `x[...]`（支持传入单项或逗号分隔的多项）专职对括号内指定的维度执行按名局部索引与结构变换，其余维度自动原样保留。各项书写先后顺序完全等价，单次 `[]` 中重复指定同一源维度或输出产生重名维度时均抛出 `ValueError`：
+1. **原地切片 `ax[s]`**（如 `x[L[:10]]`、`x[S[::-1]]`）：对维度 `ax` 施加正步长或负步长切片，结果维度保留原名 `ax`。
+2. **单点消维索引 `ax[i]`**（如 `x[B[0]]`、`x[L[-1]]`）：在维度 `ax` 上按整数下标 `i` 取值，并从结果维度集合中消去 `ax`。
+3. **局部结构映射 `src: dst`**（不接受步长位）：冒号左侧 `src` 为单个源维度（`Axis` 或带切片的 `AxisIndex`）或非空有序源维度序列（`Sequence[Axis | AxisIndex]`，如 `(H, D)`、`[H, D]` 或 `(H[:2], D)`，禁止空序列或无序容器，且单点整数索引不可出现在 `:` 左侧）；冒号右侧 `dst` 为单个目标维度 `Axis` 或非空有序长度映射 `Mapping[Axis, int]`（如 `{H: 4, D: -1}`，支持其中一项填 `-1` 自动推导长度；空映射、多个 `-1`、非 `-1` 负整数、布尔值或长度乘积与源维度总长不匹配时抛出 `ValueError` 或 `TypeError`）。同一映射语法统一承载以下变换，并兼容含 `0` 长度维度的张量：
+   - **维度改名 `old_ax: new_ax`**（如 `x[L: S]`、`attn[L: S, S: L]`）：零拷贝将源维度换绑为目标维度，支持同时改名多个维度或对称互换。
+   - **切片改名 `ax[s]: new_ax`**（如 `logits[L[:-1]: L_pred]`）：对 `ax` 执行切片 `s` 的同时将结果绑定为 `new_ax`。
+   - **单维拆分 `ax: {H: 4, D: -1}`**（如 `x[E: {H: 4, D: -1}]`、`x[E[:128]: {H: 4, D: -1}]`）：严格按映射键插入先后次序将源维度拆分为多个新维度。
+   - **多维合并 `(H, D): E`**（如 `x[(H, D): E]`、`x[(H[:2], D): E]`）：严格按 `src` 声明的先后次序聚拢并展平为单一维度 `E`（单元素序列 `(H,): E` 退化为改名）。
+   - **局部合拆 `(H, D): {G: 2, D_out: -1}`**：按 `src` 顺序聚拢展平后，再按 `dst` 映射键顺序拆分为目标维度。
 
 ```python
-B, L, S, H, D, In, Out, L_pred = Axes("B L S H D In Out L_pred")
+B, L, S, H, D, E, G, D_out, In, Out, L_pred = Axes("B L S H D E G D_out In Out L_pred")
 x = bind(torch.randn(8, 16, 4, 64), B, L, H, D)
 w = bind(torch.randn(256, 512), In, Out)
 attn = bind(torch.randn(8, 4, 16, 16), B, H, L, S)
@@ -84,6 +86,9 @@ attn_t = attn[L: S, S: L]                      # 对称互换 L 与 S 角色
 sub = x[L[:10], B[0]]                          # 与 x[B[0], L[:10]] 等价 -> {L: 10, H: 4, D: 64}
 rev = x[L[::-1]]                               # 负步长翻转 L 维 -> {B: 8, L: 16, H: 4, D: 64}
 shifted = x[L[:-1]: L_pred]                    # 错位切片并绑定新轴名 -> {B: 8, L_pred: 15, H: 4, D: 64}
+merged = x[(H, D): E]                          # 按 (H, D) 顺序合并 -> {B: 8, L: 16, E: 256}
+heads = merged[E: {H: 4, D: -1}]               # 按字典键顺序拆分 -> {B: 8, L: 16, H: 4, D: 64}
+grouped = x[(H, D): {G: 2, D_out: -1}]         # 局部合拆一步完成 -> {B: 8, L: 16, G: 2, D_out: 128}
 ```
 
 
@@ -121,10 +126,6 @@ proj = contract(x, W, over=E & In)               # 异名轴配对收缩 -> {B: 
 ### stack 与 unbind：新增维度堆叠与按轴拆解
 - **`stack(*operands, to) -> NamedTensor`**：`to` 为必填的新维度名（至少传入 1 个操作数，空调用抛出 `ValueError`）。所有操作数必须具有相同的维度集合与各轴长度，结果维度集合为原维度集合并上 `{to}`（`to` 的长度等于操作数个数）。
 - **`unbind(x, on) -> tuple[NamedTensor, ...]`**（同时提供实例方法 `x.unbind(on)`）：沿维度 `on` 拆解张量，返回消去了 `on` 维度的 `NamedTensor` 元组。
-
-### merge 与 split：多维合并与单维拆分
-- **`x.merge(by, to) -> NamedTensor`**：`by` 的类型为 `Axis | Sequence[Axis]`，指定待合并的非空有序源维度序列（如 `by=(H, D)`、`by=[H, D]` 或单轴 `by=H`；空序列或重复轴抛出 `ValueError`，单轴自然退化为该轴换绑），`to` 为必填的合并后 `Axis`。严格按照 `by` 声明的维度先后次序聚拢并展平为单一维度 `to`，并支持含 `0` 长度维度的张量。
-- **`x.split(on, to) -> NamedTensor`**：`on` 为待拆分的单个 `Axis`，`to` 为必填的非空有序映射 `Mapping[Axis, int]`（如 `to={H: 4, D: -1}`，空映射抛出 `ValueError`，支持其中一项填 `-1` 自动推导长度），严格按照映射键声明的先后次序将 `on` 拆分为对应的新维度。
 
 ### where：按名对齐的三目条件选择
 `where(cond, x, y) -> NamedTensor` 根据布尔条件 `cond` 在 `x` 与 `y` 之间逐元素选择：
@@ -213,9 +214,9 @@ w_v = (torch.randn(256, 256), [In, Out])
 
 # 2. 同源分流（将键值分支序列维换绑为 S）并投影拆分为多头
 x_kv = x[L: S]
-Q = contract(x, w_q, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
-K_new = contract(x_kv, w_k, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
-V_new = contract(x_kv, w_v, over=E & In)[Out: E].split(on=E, to={H: 4, D: -1})
+Q = contract(x, w_q, over=E & In)[Out: {H: 4, D: -1}]
+K_new = contract(x_kv, w_k, over=E & In)[Out: {H: 4, D: -1}]
+V_new = contract(x_kv, w_v, over=E & In)[Out: {H: 4, D: -1}]
 
 # 3. 沿同名轴 S 拼接历史 KV Cache（长度由 10 + 6 更新为 16）
 k_cache = (torch.randn(8, 4, 10, 64), [B, H, S, D])
@@ -235,6 +236,6 @@ attn_bias = bias_cache[L[:6], S[:16]]                      # {L: 6, S: 16}, floa
 raw_scores = contract(Q, K, over=D) / math.sqrt(Q.shape[D]) + attn_bias
 scores = where(causal_mask, raw_scores, -math.inf)
 attn = scores.apply(F.softmax, on=S)
-out = contract(attn, V, over=S).merge(by=(H, D), to=E)
+out = contract(attn, V, over=S)[(H, D): E]
 out_tensor = out.tensor(B, L, E)                           # 导出 torch.Tensor, shape=(8, 6, 256)
 ```
