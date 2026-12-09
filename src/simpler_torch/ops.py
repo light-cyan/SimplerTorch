@@ -28,7 +28,12 @@ def contract(*operands: TensorLike, over: Axis | AxisPair | Iterable[Axis | Axis
     if not operands:
         raise ValueError("contract requires at least one operand")
     ops = [_as_named_tensor(x) for x in operands]
-    items: list[Axis | AxisPair] = [over] if isinstance(over, (Axis, AxisPair)) else list(over)
+    if isinstance(over, (Axis, AxisPair)):
+        items: list[Axis | AxisPair] = [over]
+    elif isinstance(over, Iterable) and not isinstance(over, (str, bytes)):  # pyright: ignore[reportUnnecessaryIsInstance]
+        items = list(over)
+    else:
+        raise TypeError(f"contract over must be Axis, AxisPair, or Iterable, got {over!r}")
     pairs: list[AxisPair] = []
     shared: list[Axis] = []
     for item in items:
@@ -104,6 +109,8 @@ def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> N
     if not operands:
         raise ValueError("cat requires at least one operand")
     ops = [_as_named_tensor(x) for x in operands]
+    if to is not None and not isinstance(to, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise TypeError(f"cat to must be Axis or None, got {to!r}")
     if isinstance(on, AxisPair):
         if len(on.items) != len(ops):
             raise ValueError(f"cat on pair length {len(on.items)} must match operand count {len(ops)}")
@@ -112,14 +119,18 @@ def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> N
             raise ValueError(f"cat on pair {on} cannot contain skip")
         if to is None:
             raise ValueError(f"cat over differently named axes {on} requires to")
-    else:
+    elif isinstance(on, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
         cat_axes = [on] * len(ops)
+    else:
+        raise TypeError(f"cat on must be Axis or AxisPair, got {on!r}")
     ref = ops[0]
     first_axis = cat_axes[0]
     if first_axis not in ref._axes:
         raise ValueError(f"cat operand 0 does not have axis {first_axis}")
     base = ref.shape
     del base[first_axis]
+    if to is not None and to in base:
+        raise ValueError(f"cat target axis {to} already exists in non-concatenated axes {list(base)}")
     tensors: list[torch.Tensor] = [ref._tensor]
     for i, (x, axis) in enumerate(zip(ops[1:], cat_axes[1:]), start=1):
         if axis not in x._axes:
@@ -139,9 +150,13 @@ def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> N
 def stack(*operands: TensorLike, to: Axis) -> NamedTensor:
     if not operands:
         raise ValueError("stack requires at least one operand")
+    if not isinstance(to, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise TypeError(f"stack to must be Axis, got {to!r}")
     ops = [_as_named_tensor(x) for x in operands]
     ref = ops[0]
     base = ref.shape
+    if to in base:
+        raise ValueError(f"stack target axis {to} already exists in operand axes {ref._axes}")
     tensors: list[torch.Tensor] = [ref._tensor]
     for i, x in enumerate(ops[1:], start=1):
         if x.shape != base:

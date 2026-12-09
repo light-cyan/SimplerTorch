@@ -3,7 +3,7 @@
 ## 核心架构思想
 `simpler-torch` 在公开语义层将张量维度建模为集合映射，在实现层通过私有字段 `_tensor: torch.Tensor` 与 `_axes: list[Axis]` 维护底层线性存储与具名维度的对应关系：
 - **内部集合映射与显式局部定序**：纯具名算子通过无序参数 `over`（`contract` 缩并指标集）与 `on`（`apply`、`cat`、`unbind` 目标轴，多轴集合统一基于 `collections.abc.Iterable`）按名定位维度；涉及物理内存排布或原生模块槽位约定的操作通过下标结构映射 `x[src: dst]`（基于有序 `Sequence` 与保序 `Mapping`）、模块桥接参数 `by` / `to` 及进出边界 `bind(tensor, *axes)`、`x.tensor(*axes)`、`x.via(...)`（基于 `collections.abc.Sequence`）显式声明维度顺序。
-- **完整静态类型体系与轻量化多态分派**：全库采用 Python 3.12 严格静态类型注解统一约束公开接口与内部函数，运行期仅保留重载参数的多态分支判别（如区分单个 `Axis` 与容器）及维度长度、唯一性等代数语义校验。
+- **完整静态类型体系与边界运行期校验**：全库采用 Python 3.12 严格静态类型注解（含 `TypeVarTuple` 与回调 `Protocol` 重载）统一约束公开接口与内部函数，并在构造器、位置定序边界、运算符分派（对非 `Operand` 返回 `NotImplemented`）与算子入口执行运行期参数类型及维度长度、唯一性等代数语义校验（Python 类型判别在 `torch.compile` 追踪期静态消解）。
 - **零追踪阻抗与整图编译透明**：维度与配对元数据采用实例驻留与轻量普通对象表示，全部张量运算直接落到底层 `torch.einsum`、`permute`、`reshape`、`flip`、切片、`cat`、`stack`、`unbind`、`where` 与原生 `nn.Module` 调用，确保 `autograd` 反向传播与 `torch.compile(..., fullgraph=True)`（含 `dynamic=True` 动态形状）整图无断裂捕获。
 
 
@@ -36,9 +36,9 @@
 3. **统一块划分定序、独立尺寸推导与按需重塑**：将 `blocks` 中各块的源轴映射至存活维下标并按 `min(src_dims)` 排序（保证括号内多项书写顺序完全等价），单次遍历全部映射块：依次按 `src` 声明次序收集排列下标 `perm`，计算源块总长（单源轴直接取 `t.shape[src_dims[0]]`，多源轴取 `math.prod`）并统一经 `_resolve_dst` 完成目标维度与尺寸解析（含空 `Mapping`、单轴与多轴 `Mapping` 长度严格校验及 `-1` 整除推导，兼容该块或其他自由轴含 `0` 长度维度的场景），最后仅在排列非恒等时执行一次 `permute`、仅在块源轴数或目标轴数不为 `1` 时执行一次 `reshape`（纯改名、对称互换与纯切片保持零拷贝），构造 `NamedTensor` 完成全局输出轴唯一性校验。
 
 ### 对齐广播、结构算子与模块桥接
-- **对齐广播**：内部方法 `_align_to(target_axes)` 对 0 维张量直接原样返回以保持 PyTorch 原生标量类型提升语义，其余张量将已有维度 `permute` 至目标相对顺序并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where`（入口校验条件为 `torch.bool`）统一复用。
-- **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 对齐共有维度后调用 `torch.cat` / `torch.stack`；`unbind` 定位目标轴调用底层 `unbind` 并封装消去该轴的 `NamedTensor` 元组。
-- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim`、`dim`、`dims`、`axis` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
+- **对齐广播**：内部方法 `_align_to(target_axes)` 对 0 维张量（保持 PyTorch 原生标量类型提升语义）及轴序已与目标一致的张量直接原样返回，其余张量将已有维度 `permute` 至目标相对顺序并通过 `reshape` 在缺失轴位置补 `1`，供二元运算符与 `where`（入口校验条件为 `torch.bool`）统一复用。
+- **结构算子与定序进出**：`bind(tensor, *axes)` 与 `x.tensor(*axes)` 对称解析变长参数或单个 `Sequence[Axis]`；`cat`（支持单 `Axis` 或无 `skip` 的 `AxisPair`）与 `stack` 前置校验目标轴不重名并对齐共有维度后调用 `torch.cat` / `torch.stack`；`unbind` 定位目标轴调用底层 `unbind` 并封装消去该轴的 `NamedTensor` 元组。
+- **`apply` 与 `via` 双通道桥接**：`apply` 校验禁止传入 `keepdim`、`dim`、`dims`、`axis` 关键字参数并在单轴 `to` 场景前置校验目标轴不重名，将 `on` 中指定的维度按其在 `self._axes` 中的出现顺序转换为确定性的 `dim=` 整数或列表传入目标函数，对保阶输出按单轴 `on`（校验其余轴等长）与多轴 `on`（校验全部轴等长）校验形状，对消维归约输出校验剩余轴等长；`via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 之前校验输出轴唯一性，将除 `by` 外的自由维度 `free` 排在前面、`by` 排在末尾，并将全部 `free` 维度通过 `math.prod` 规整为单一前导批次维 `N`（无自由维时 `N = 1`），以 `(N, *by_sizes)` 调用 `fn` 后将首维 `N` 还原为 `free` 形状并将末尾维度绑定为 `to`（`to=None` 默认沿用 `by`）。
 
 ### 保轴生命周期方法实现
 - **`detach()` 与 `clone()`**：`NamedTensor.detach(self) -> NamedTensor` 与无参 `NamedTensor.clone(self) -> NamedTensor` 分别直接委派给 `self._tensor.detach()` 与 `self._tensor.clone()`，并沿用 `self._axes` 构造返回新的 `NamedTensor`。

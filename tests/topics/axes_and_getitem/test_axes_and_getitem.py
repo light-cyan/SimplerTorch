@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 import copy
 import io
+import pathlib
 import pickle
 import sys
 import threading
@@ -9,6 +10,7 @@ import pytest
 import torch
 
 from simpler_torch import Axes, Axis, AxisIndex, AxisPair, NamedTensor, ax, bind, skip
+from simpler_torch.axis import _AXIS_POOL  # pyright: ignore[reportPrivateUsage]
 
 
 def _declare_b() -> Axis:
@@ -611,3 +613,49 @@ def test_lifecycle_to_dtype_device_and_unwrap() -> None:
 
     with pytest.raises(TypeError):
         x_leaf.to(other=target)  # type: ignore[call-overload]
+
+
+def test_axis_and_boundary_runtime_type_guards() -> None:
+    B, L = Axes("B L")
+    raw = torch.randn(2, 3)
+    x = bind(raw, B, L)
+    bad_obj: object
+
+    for bad_obj in (123, None, B):
+        with pytest.raises(TypeError):
+            Axis(bad_obj)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Axes(bad_obj)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        Axes("B", 123)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        AxisIndex("B", 0)  # type: ignore[arg-type]
+
+    bad_path = pathlib.Path("bad.name")
+    for bad_pair_item in (torch.randn(2), bad_path, "B", 123, B & L):
+        with pytest.raises(TypeError):
+            AxisPair(bad_pair_item)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            AxisPair(B, bad_pair_item)  # type: ignore[arg-type]
+    assert "bad.name" not in _AXIS_POOL
+
+    for bad_tensor in (x, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], 123):
+        with pytest.raises(TypeError):
+            bind(bad_tensor, B, L)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            NamedTensor(bad_tensor, B, L)  # type: ignore[arg-type]
+
+    for bad_axes in ("BL", b"BL", {B, L}, frozenset({B, L}), 123, [B, "L"]):
+        with pytest.raises(TypeError):
+            bind(raw, bad_axes)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            NamedTensor(raw, bad_axes)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            x.tensor(bad_axes)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        bind(raw, "B", "L")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        NamedTensor(raw, "B", "L")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        x.tensor("B", "L")  # type: ignore[arg-type]

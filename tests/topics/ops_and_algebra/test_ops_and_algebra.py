@@ -408,3 +408,141 @@ def test_zero_dim_broadcast_preserves_pytorch_type_promotion() -> None:
     expected_where = torch.where(torch.tensor([True]), vec_raw, scalar_raw)
     assert selected.dtype == expected_where.dtype
     assert torch.equal(selected.tensor(B), expected_where)
+
+
+def test_apply_multi_axis_rank_preserving_and_overload_typing() -> None:
+    raw = torch.randn(2, 3, 6)
+    x = bind(raw, B, L, S)
+
+    preserved: NamedTensor = x.apply(lambda t, dim: t * 2.0, on=(L, S))
+    assert preserved.shape == {B: 2, L: 3, S: 6}
+    assert torch.equal(preserved.tensor(B, L, S), raw * 2.0)
+
+    with pytest.raises(ValueError):
+        x.apply(lambda t, dim: t.transpose(dim[0], dim[1]), on=(L, S))
+    with pytest.raises(ValueError):
+        x.apply(lambda t, dim: t.repeat(1, 2, 2), on=(L, S))
+
+    scalar_max: NamedTensor = bind(torch.tensor(2.5)).apply(torch.max)
+    assert scalar_max.item() == 2.5
+    mant, exp = x.apply(torch.frexp)
+    assert mant.shape == exp.shape == {B: 2, L: 3, S: 6}
+    min_v, min_i = x.apply(torch.min, on=S)
+    med_v, med_i = x.apply(torch.median, on=S)
+    sort_v, sort_i = x.apply(torch.sort, on=S, descending=True)
+    dropped: NamedTensor = x.apply(F.dropout, p=0.5, training=False)
+    assert min_v.shape == min_i.shape == med_v.shape == med_i.shape == {B: 2, L: 3}
+    assert sort_v.shape == sort_i.shape == dropped.shape == {B: 2, L: 3, S: 6}
+
+    def kw_only_scale(t: torch.Tensor, *, dim: int) -> torch.Tensor:
+        return t.softmax(dim=dim)
+
+    kw_out: NamedTensor = x.apply(kw_only_scale, on=S)
+    assert close(kw_out.tensor(B, L, S), F.softmax(raw, dim=2))
+
+
+def test_ops_and_operators_runtime_type_guards() -> None:
+    raw = torch.randn(2, 3)
+    x = bind(raw, B, L)
+    bm = bind(torch.tensor([[True, False, True], [False, True, False]]), B, L)
+    raw_2x1 = torch.tensor([[10.0], [20.0]])
+    bool_2x1 = torch.tensor([[True], [False]])
+
+    for bad_rhs in (raw_2x1, raw, "BL", (raw, "BL"), (raw, {B, L}), (raw, B)):
+        with pytest.raises(TypeError):
+            _ = x + bad_rhs  # type: ignore[operator]
+        with pytest.raises(TypeError):
+            _ = bad_rhs + x  # type: ignore[operator]
+        with pytest.raises(TypeError):
+            _ = x < bad_rhs  # type: ignore[operator]
+        with pytest.raises(TypeError):
+            _ = bad_rhs < x  # type: ignore[operator]
+        assert (x == bad_rhs) is False
+        assert (x != bad_rhs) is True
+
+    with pytest.raises(TypeError):
+        _ = bm & bool_2x1  # type: ignore[operator]
+    with pytest.raises(TypeError):
+        _ = bool_2x1 & bm  # type: ignore[operator]
+
+    class _RightHandled:
+        def __radd__(self, other: object) -> str:
+            return "handled"
+
+    assert (x + _RightHandled()) == "handled"  # type: ignore[operator]
+
+    for bad_tl in (raw_2x1, (raw, "BL"), (raw, {B, L}), (raw, B), [raw, [B, L]]):
+        with pytest.raises(TypeError):
+            contract(bad_tl, over=B)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            cat(bad_tl, on=B)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            stack(bad_tl, to=K)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            unbind(bad_tl, on=B)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            where(bm, bad_tl, 0.0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        where(bool_2x1, x, 0.0)  # type: ignore[arg-type]
+
+    for bad_over in ("B", b"B", 123):
+        with pytest.raises(TypeError):
+            contract(x, over=bad_over)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        cat(x, on="B")  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        cat(x, on=B, to="K")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        stack(x, to="K")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        x.unbind("B")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        unbind(x, on="B")  # type: ignore[arg-type]
+
+    for bad_on in ("B", b"B", 123, [B, "L"]):
+        with pytest.raises(TypeError):
+            x.apply(torch.sum, on=bad_on)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        x.apply(F.softmax, on=L, to="K")  # type: ignore[call-overload]
+
+    for bad_via_axes in ("L", b"L", {B, L}, 123, [L, "B"]):
+        with pytest.raises(TypeError):
+            x.via(lambda t: t, by=bad_via_axes)  # type: ignore[call-overload]
+        with pytest.raises(TypeError):
+            x.via(lambda t: t, by=L, to=bad_via_axes)  # type: ignore[call-overload]
+
+
+def test_cat_stack_to_collision_precheck_and_align_to_fast_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    a = bind(torch.randn(2, 3), B, L_a)
+    b = bind(torch.randn(4, 2), L_b, B)
+
+    # Reusing a consumed concatenated axis as `to` remains valid.
+    assert cat(a, on=L_a, to=L_a).shape == {B: 2, L_a: 3}
+    assert cat(a, b, on=L_a & L_b, to=L_a).shape == {B: 2, L_a: 7}
+
+    # Colliding `to` with a retained axis fails before calling torch.cat or torch.stack.
+    def fail_cat(*args: object, **kwargs: object) -> torch.Tensor:
+        raise AssertionError("torch.cat should not be called on duplicate output axis")
+
+    def fail_stack(*args: object, **kwargs: object) -> torch.Tensor:
+        raise AssertionError("torch.stack should not be called on duplicate output axis")
+
+    monkeypatch.setattr(torch, "cat", fail_cat)
+    monkeypatch.setattr(torch, "stack", fail_stack)
+    with pytest.raises(ValueError, match="B"):
+        cat(a, a, on=L_a, to=B)
+    with pytest.raises(ValueError, match="B"):
+        cat(a, b, on=L_a & L_b, to=B)
+    with pytest.raises(ValueError, match="B"):
+        stack(a, (torch.randn(3, 2), [L_a, B]), to=B)
+
+    # _align_to returns the underlying tensor directly when target axis order already matches.
+    x = bind(torch.randn(2, 3), B, L)
+    assert x._align_to([B, L]) is x._tensor
+    assert x._align_to((B, L)) is x._tensor
+    reordered = x._align_to([L, B])
+    assert reordered is not x._tensor
+    assert torch.equal(reordered, x.tensor(L, B))
+    expanded = x._align_to([B, S, L])
+    assert expanded.shape == (2, 1, 3)
+

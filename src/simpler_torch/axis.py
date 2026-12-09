@@ -66,6 +66,8 @@ class Axis:
     name: str
 
     def __new__(cls, name: str) -> Axis:
+        if not isinstance(name, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"axis name must be str, got {name!r}")
         if not name.isidentifier():
             raise ValueError(f"axis name must be a valid Python identifier, got {name!r}")
         return _intern_axis(name)
@@ -96,7 +98,15 @@ class AxisPair:
     _names: tuple[str | None, ...]
 
     def __new__(cls, *items: Axis | _Skip) -> AxisPair:
-        return _intern_pair(tuple(None if isinstance(a, _Skip) else a.name for a in items))
+        names: list[str | None] = []
+        for item in items:
+            if isinstance(item, _Skip):
+                names.append(None)
+            elif isinstance(item, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+                names.append(item.name)
+            else:
+                raise TypeError(f"AxisPair item must be Axis or skip, got {item!r}")
+        return _intern_pair(tuple(names))
 
     def __setattr__(self, attr: str, value: object) -> NoReturn:
         raise AttributeError(f"AxisPair is immutable; cannot set attribute {attr!r}")
@@ -123,6 +133,8 @@ class AxisIndex:
     index: int | slice
 
     def __init__(self, axis: Axis, index: int | slice) -> None:
+        if not isinstance(axis, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"AxisIndex axis must be Axis, got {axis!r}")
         self.axis = axis
         self.index = index
 
@@ -134,6 +146,9 @@ class Axes(Sequence[Axis]):
     _axes: tuple[Axis, ...]
 
     def __init__(self, *names: str) -> None:
+        for group in names:
+            if not isinstance(group, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise TypeError(f"Axes argument must be str, got {group!r}")
         parsed = [part for group in names for part in group.split()]
         if not parsed:
             raise ValueError("Axes requires at least one axis name")

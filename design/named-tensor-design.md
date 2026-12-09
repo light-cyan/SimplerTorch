@@ -157,7 +157,7 @@ proj = contract(x, W, over=E & In)               # 异名轴配对收缩 -> {B: 
 - **逐元素保形变换（`on=None, to=None`）**：适用于与维度排列无关的逐元素算子（如 `F.gelu`、`torch.exp`、`F.dropout`），直接调用 `fn` 作用于底层张量并校验输出 `shape` 与输入一致，结果保留原维度映射。
 - **按轴变换与归约（指定无序目标 `on`）**：`on` 的类型为 `Axis | Iterable[Axis] | None`，支持单个 `Axis` 或任意非空互异可迭代维度集合（包括 `set`、`frozenset`、`list`、`tuple`、`Axes`，如 `on=S` 或 `on=x.axes - {B}`；空集合或重复轴抛出 `ValueError`），自动转换为对应的底层整数下标或下标列表作为 `dim=` 传入 `fn`：
   - **显式绑定新轴名（传入单轴 `on` 与 `to`）**：校验输出阶数及除 `on` 外的各轴长度保持一致，无论 `on` 维长度是否变化，一律将输出该维度绑定为 `to`；
-  - **保维或单轴变长（`to=None` 且输出阶数等于原阶数）**：校验除 `on` 外的其余各轴长度保持一致（覆盖保长算子如 `F.softmax`、`torch.cumsum` 以及单轴变长算子如 `torch.topk`），结果保留原维度名；
+  - **保维或单轴变长（`to=None` 且输出阶数等于原阶数）**：单轴 `on` 校验除 `on` 外的其余各轴长度保持一致（覆盖保长算子如 `F.softmax`、`torch.cumsum` 以及单轴变长算子如 `torch.topk`），多轴 `on` 校验全部轴长度与输入保持一致，结果保留原维度名；
   - **消维归约（`to=None` 且输出阶数等于消去 `on` 后的阶数）**：校验剩余各轴长度与原对应轴一致（如 `torch.sum`、`torch.mean`），结果维度集合移除 `on` 中的维度；
   - 其余输出形状抛出 `ValueError`。
 - **多返回值自动封装**：当 `fn` 返回元组（如 `torch.max`、`torch.sort`、`torch.topk` 返回的 `(values, indices)`）时，对元组中的每个张量按相同规则封装为 `NamedTensor` 并返回元组：

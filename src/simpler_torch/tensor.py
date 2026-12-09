@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import math
 import operator
-from typing import Any, TypeGuard, cast, overload
+from typing import Any, Protocol, TypeGuard, cast, overload
 
 import torch
 
@@ -17,14 +17,54 @@ type SubscriptItem = AxisIndex | slice
 _SCALAR = (int, float, bool)
 
 
+class _Axis0Fn[R](Protocol):
+    def __call__(self, input: torch.Tensor, /, dim: int) -> R: ...
+
+
+class _AxisFn[R, *Ts](Protocol):
+    def __call__(self, input: torch.Tensor, /, *args: *Ts, dim: int) -> R: ...
+
+
+class _Axes0Fn[R](Protocol):
+    def __call__(self, input: torch.Tensor, /, dim: list[int]) -> R: ...
+
+
+class _AxesFn[R, *Ts](Protocol):
+    def __call__(self, input: torch.Tensor, /, *args: *Ts, dim: list[int]) -> R: ...
+
+
+def _validate_axes(items: Iterable[object]) -> list[Axis]:
+    result: list[Axis] = []
+    for a in items:
+        if not isinstance(a, Axis):
+            raise TypeError(f"expected Axis, got {a!r}")
+        result.append(a)
+    return result
+
+
+def _is_axis_seq(value: object) -> TypeGuard[Sequence[Axis]]:
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, (str, bytes))
+        and all(isinstance(a, Axis) for a in cast(Sequence[object], value))
+    )
+
+
 def _parse_axes(axes: tuple[Axis | Sequence[Axis], ...]) -> list[Axis]:
     if len(axes) == 1 and not isinstance(axes[0], Axis):
-        return list(axes[0])
-    return list(cast(tuple[Axis, ...], axes))
+        seq = axes[0]
+        if not isinstance(seq, Sequence) or isinstance(seq, (str, bytes)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"axes must be Axis arguments or a Sequence of Axis, got {seq!r}")
+        return _validate_axes(seq)
+    return _validate_axes(axes)
 
 
 def _as_axis_list(axes: Axis | Sequence[Axis]) -> list[Axis]:
-    return [axes] if isinstance(axes, Axis) else list(axes)
+    if isinstance(axes, Axis):
+        return [axes]
+    if not isinstance(axes, Sequence) or isinstance(axes, (str, bytes)):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise TypeError(f"axes must be Axis or a Sequence of Axis, got {axes!r}")
+    return _validate_axes(axes)
 
 
 @overload
@@ -38,8 +78,11 @@ def bind(tensor: torch.Tensor, *axes: Axis | Sequence[Axis]) -> NamedTensor:
 def _as_named_tensor(x: TensorLike) -> NamedTensor:
     if isinstance(x, NamedTensor):
         return x
-    tensor, axes = x
-    return NamedTensor(tensor, axes)
+    if isinstance(x, tuple):  # pyright: ignore[reportUnnecessaryIsInstance]
+        pair = cast(tuple[object, ...], x)
+        if len(pair) == 2 and isinstance(pair[1], Sequence) and not isinstance(pair[1], (str, bytes)):
+            return NamedTensor(cast(torch.Tensor, pair[0]), cast(Sequence[Axis], pair[1]))
+    raise TypeError(f"expected NamedTensor or (Tensor, Sequence[Axis]) tuple, got {x!r}")
 
 
 def _union_axes(operands: Sequence[NamedTensor]) -> list[Axis]:
@@ -60,7 +103,7 @@ def _is_operand(other: object) -> TypeGuard[Operand]:
         return True
     if isinstance(other, tuple):
         pair = cast(tuple[object, ...], other)
-        return len(pair) == 2 and isinstance(pair[0], torch.Tensor)
+        return len(pair) == 2 and isinstance(pair[0], torch.Tensor) and _is_axis_seq(pair[1])
     return False
 
 
@@ -159,6 +202,8 @@ class NamedTensor:
     @overload
     def __init__(self, tensor: torch.Tensor, *axes: Axis) -> None: ...
     def __init__(self, tensor: torch.Tensor, *axes: Axis | Sequence[Axis]) -> None:
+        if not isinstance(tensor, torch.Tensor):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"tensor must be torch.Tensor, got {type(tensor).__name__}")
         resolved = _parse_axes(axes)
         if tensor.ndim != len(resolved):
             raise ValueError(
@@ -255,13 +300,15 @@ class NamedTensor:
         return self._tensor.permute([self._axes.index(a) for a in target])
 
     def _align_to(self, target: Sequence[Axis]) -> torch.Tensor:
-        if self._tensor.ndim == 0:
+        if self._tensor.ndim == 0 or (self._axes == target if isinstance(target, list) else self._axes == list(target)):
             return self._tensor
         order = [a for a in target if a in self._axes]
         t = self._tensor.permute([self._axes.index(a) for a in order])
         return t.reshape([t.shape[order.index(a)] if a in self._axes else 1 for a in target])
 
-    def _apply_binary(self, other: Operand, op: Callable[[Any, Any], torch.Tensor]) -> NamedTensor:
+    def _apply_binary(self, other: object, op: Callable[[Any, Any], torch.Tensor]) -> NamedTensor | None:
+        if not _is_operand(other):
+            return None
         if isinstance(other, _SCALAR):
             return NamedTensor(op(self._tensor, other), self._axes)
         rhs = _as_named_tensor(other)
@@ -352,10 +399,92 @@ class NamedTensor:
         return NamedTensor(t, out_axes)
 
     def unbind(self, on: Axis) -> tuple[NamedTensor, ...]:
+        if not isinstance(on, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"unbind on must be Axis, got {on!r}")
         pos = self._axes.index(on)
         axes = [a for a in self._axes if a is not on]
         return tuple(NamedTensor(t, axes) for t in self._tensor.unbind(pos))
 
+    @overload
+    def apply[*Ts](
+        self,
+        fn: Callable[[torch.Tensor, *Ts], torch.Tensor],
+        *args: *Ts,
+        on: None = None,
+        to: None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def apply[*Ts](
+        self,
+        fn: Callable[[torch.Tensor, *Ts], tuple[torch.Tensor, ...]],
+        *args: *Ts,
+        on: None = None,
+        to: None = None,
+    ) -> tuple[NamedTensor, ...]: ...
+    @overload
+    def apply(
+        self,
+        fn: _Axis0Fn[torch.Tensor],
+        *,
+        on: Axis,
+        to: Axis | None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def apply(
+        self,
+        fn: _Axis0Fn[tuple[torch.Tensor, ...]],
+        *,
+        on: Axis,
+        to: Axis | None = None,
+    ) -> tuple[NamedTensor, ...]: ...
+    @overload
+    def apply[*Ts](
+        self,
+        fn: _AxisFn[torch.Tensor, *Ts],
+        *args: *Ts,
+        on: Axis,
+        to: Axis | None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def apply[*Ts](
+        self,
+        fn: _AxisFn[tuple[torch.Tensor, ...], *Ts],
+        *args: *Ts,
+        on: Axis,
+        to: Axis | None = None,
+    ) -> tuple[NamedTensor, ...]: ...
+    @overload
+    def apply(
+        self,
+        fn: _Axes0Fn[torch.Tensor],
+        *,
+        on: Iterable[Axis],
+        to: None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def apply(
+        self,
+        fn: _Axes0Fn[tuple[torch.Tensor, ...]],
+        *,
+        on: Iterable[Axis],
+        to: None = None,
+    ) -> tuple[NamedTensor, ...]: ...
+    @overload
+    def apply[*Ts](
+        self,
+        fn: _AxesFn[torch.Tensor, *Ts],
+        *args: *Ts,
+        on: Iterable[Axis],
+        to: None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def apply[*Ts](
+        self,
+        fn: _AxesFn[tuple[torch.Tensor, ...], *Ts],
+        *args: *Ts,
+        on: Iterable[Axis],
+        to: None = None,
+    ) -> tuple[NamedTensor, ...]: ...
     @overload
     def apply(
         self,
@@ -387,6 +516,8 @@ class NamedTensor:
         for forbidden in ("dim", "dims", "axis"):
             if forbidden in kwargs:
                 raise ValueError(f"apply does not accept {forbidden}; specify target axes with on=")
+        if to is not None and not isinstance(to, Axis):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"apply to must be Axis or None, got {to!r}")
         if on is None:
             if to is not None:
                 raise ValueError("apply with to requires a single Axis in on")
@@ -400,8 +531,8 @@ class NamedTensor:
                 if len(set(out_axes)) != len(out_axes):
                     raise ValueError(f"duplicate axes {out_axes} after applying on {on} to {to}")
             out = fn(self._tensor, *args, dim=dims[0], **kwargs)
-        else:
-            targets = list(on)
+        elif isinstance(on, Iterable) and not isinstance(on, (str, bytes)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            targets = _validate_axes(on)
             if not targets:
                 raise ValueError("apply requires at least one axis in on")
             if len(set(targets)) != len(targets):
@@ -410,6 +541,8 @@ class NamedTensor:
                 raise ValueError("apply with to requires a single Axis in on")
             dims = sorted(self._axes.index(a) for a in targets)
             out = fn(self._tensor, *args, dim=dims, **kwargs)
+        else:
+            raise TypeError(f"apply on must be Axis, Iterable of Axis, or None, got {on!r}")
         if isinstance(out, tuple):
             return tuple(self._wrap_apply(o, dims, to) for o in cast(tuple[torch.Tensor, ...], out))
         return self._wrap_apply(out, dims, to)
@@ -422,7 +555,9 @@ class NamedTensor:
             return NamedTensor(out, self._axes)
         keep = [p for p in range(len(self._axes)) if p not in dims]
         kept = tuple(size[p] for p in keep)
-        if out.ndim == len(self._axes) and tuple(out.shape[p] for p in keep) == kept:
+        if out.ndim == len(self._axes) and (
+            tuple(out.shape[p] for p in keep) == kept if len(dims) == 1 else out.shape == size
+        ):
             axes = list(self._axes)
             if to is not None:
                 axes[dims[0]] = to
@@ -433,6 +568,22 @@ class NamedTensor:
             f"fn output shape {tuple(out.shape)} is incompatible with input {self.shape} on {[self._axes[p] for p in dims]}"
         )
 
+    @overload
+    def via[*Ts](
+        self,
+        fn: Callable[[torch.Tensor, *Ts], torch.Tensor],
+        *args: *Ts,
+        by: Axis | Sequence[Axis] = (),
+        to: Axis | Sequence[Axis] | None = None,
+    ) -> NamedTensor: ...
+    @overload
+    def via[*Ts](
+        self,
+        fn: Callable[[torch.Tensor, *Ts], tuple[torch.Tensor, ...]],
+        *args: *Ts,
+        by: Axis | Sequence[Axis] = (),
+        to: Axis | Sequence[Axis] | None = None,
+    ) -> tuple[NamedTensor, ...]: ...
     @overload
     def via(
         self,
@@ -497,94 +648,116 @@ class NamedTensor:
         return NamedTensor(out.reshape([*free_sizes, *out.shape[1:]]), out_axes)
 
     def __add__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.add)
+        res = self._apply_binary(other, operator.add)
+        return NotImplemented if res is None else res
 
     def __radd__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b + a)
+        res = self._apply_binary(other, lambda a, b: b + a)
+        return NotImplemented if res is None else res
 
     def __sub__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.sub)
+        res = self._apply_binary(other, operator.sub)
+        return NotImplemented if res is None else res
 
     def __rsub__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b - a)
+        res = self._apply_binary(other, lambda a, b: b - a)
+        return NotImplemented if res is None else res
 
     def __mul__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.mul)
+        res = self._apply_binary(other, operator.mul)
+        return NotImplemented if res is None else res
 
     def __rmul__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b * a)
+        res = self._apply_binary(other, lambda a, b: b * a)
+        return NotImplemented if res is None else res
 
     def __truediv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a / b)
+        res = self._apply_binary(other, lambda a, b: a / b)
+        return NotImplemented if res is None else res
 
     def __rtruediv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b / a)
+        res = self._apply_binary(other, lambda a, b: b / a)
+        return NotImplemented if res is None else res
 
     def __floordiv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a // b)
+        res = self._apply_binary(other, lambda a, b: a // b)
+        return NotImplemented if res is None else res
 
     def __rfloordiv__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b // a)
+        res = self._apply_binary(other, lambda a, b: b // a)
+        return NotImplemented if res is None else res
 
     def __mod__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.mod)
+        res = self._apply_binary(other, operator.mod)
+        return NotImplemented if res is None else res
 
     def __rmod__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b % a)
+        res = self._apply_binary(other, lambda a, b: b % a)
+        return NotImplemented if res is None else res
 
     def __pow__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a**b)
+        res = self._apply_binary(other, lambda a, b: a**b)
+        return NotImplemented if res is None else res
 
     def __rpow__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b**a)
+        res = self._apply_binary(other, lambda a, b: b**a)
+        return NotImplemented if res is None else res
 
     def __and__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a & b)
+        res = self._apply_binary(other, lambda a, b: a & b)
+        return NotImplemented if res is None else res
 
     def __rand__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b & a)
+        res = self._apply_binary(other, lambda a, b: b & a)
+        return NotImplemented if res is None else res
 
     def __or__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a | b)
+        res = self._apply_binary(other, lambda a, b: a | b)
+        return NotImplemented if res is None else res
 
     def __ror__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b | a)
+        res = self._apply_binary(other, lambda a, b: b | a)
+        return NotImplemented if res is None else res
 
     def __xor__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: a ^ b)
+        res = self._apply_binary(other, lambda a, b: a ^ b)
+        return NotImplemented if res is None else res
 
     def __rxor__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, lambda a, b: b ^ a)
+        res = self._apply_binary(other, lambda a, b: b ^ a)
+        return NotImplemented if res is None else res
 
     def __lt__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.lt)
+        res = self._apply_binary(other, operator.lt)
+        return NotImplemented if res is None else res
 
     def __le__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.le)
+        res = self._apply_binary(other, operator.le)
+        return NotImplemented if res is None else res
 
     def __gt__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.gt)
+        res = self._apply_binary(other, operator.gt)
+        return NotImplemented if res is None else res
 
     def __ge__(self, other: Operand) -> NamedTensor:
-        return self._apply_binary(other, operator.ge)
+        res = self._apply_binary(other, operator.ge)
+        return NotImplemented if res is None else res
 
     @overload
     def __eq__(self, other: Operand) -> NamedTensor: ...  # pyright: ignore[reportOverlappingOverload]
     @overload
     def __eq__(self, other: object) -> bool: ...
     def __eq__(self, other: object) -> NamedTensor | bool:
-        if _is_operand(other):
-            return self._apply_binary(other, operator.eq)
-        return NotImplemented
+        res = self._apply_binary(other, operator.eq)
+        return NotImplemented if res is None else res
 
     @overload
     def __ne__(self, other: Operand) -> NamedTensor: ...  # pyright: ignore[reportOverlappingOverload]
     @overload
     def __ne__(self, other: object) -> bool: ...
     def __ne__(self, other: object) -> NamedTensor | bool:
-        if _is_operand(other):
-            return self._apply_binary(other, operator.ne)
-        return NotImplemented
+        res = self._apply_binary(other, operator.ne)
+        return NotImplemented if res is None else res
 
     def __neg__(self) -> NamedTensor:
         return NamedTensor(-self._tensor, self._axes)
