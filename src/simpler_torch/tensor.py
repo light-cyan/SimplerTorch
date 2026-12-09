@@ -35,7 +35,7 @@ def bind(tensor: torch.Tensor, *axes: Axis | Sequence[Axis]) -> NamedTensor:
     return NamedTensor(tensor, _parse_axes(axes))
 
 
-def as_named_tensor(x: TensorLike) -> NamedTensor:
+def _as_named_tensor(x: TensorLike) -> NamedTensor:
     if isinstance(x, NamedTensor):
         return x
     tensor, axes = x
@@ -264,7 +264,7 @@ class NamedTensor:
     def _apply_binary(self, other: Operand, op: Callable[[Any, Any], torch.Tensor]) -> NamedTensor:
         if isinstance(other, _SCALAR):
             return NamedTensor(op(self._tensor, other), self._axes)
-        rhs = as_named_tensor(other)
+        rhs = _as_named_tensor(other)
         axes = _union_axes([self, rhs])
         return NamedTensor(op(self._align_to(axes), rhs._align_to(axes)), axes)
 

@@ -43,36 +43,24 @@ Under `torch.compile(..., fullgraph=True, dynamic=True)`, `NamedTensor.__getitem
 
 
 ## 3. API Constraints and Common Pitfalls
+Standard parameter semantics and usage examples are covered in the [Tutorial](tutorial.md); this section highlights runtime boundary constraints and common pitfalls.
 
-### Shared Axis Names Refuse Size-`1` Implicit Broadcasting
-In binary operations, `where`, and free-axis alignment in `contract`, shared axis names must have identical lengths: `1` vs `1` is valid, `1` vs `N > 1` raises `ValueError`, and an axis present on only one side broadcasts automatically. To broadcast along a dimension, ensure that only one operand holds that axis (e.g., eliminate it via single-point indexing `A[0]` or reduction, or distinguish the two dimensions with different `Axis` names).
+### Shared Axis Size-`1` Rejection
+Across binary operators, `where`, and `contract` free-axis alignment ([Tutorial §5](tutorial.md#5-operators-and-name-aligned-broadcasting)), a shared axis with length `1` on one operand and `N > 1` on another raises `ValueError` instead of implicitly broadcasting. To broadcast along that dimension, eliminate the axis on one side first (via single-point indexing `A[0]` or reduction) or bind the two dimensions to distinct `Axis` names.
 
 ### `Axis` / `Axes` / `ax` Naming and Reserved Names
-- Each individual axis name must satisfy `name.isidentifier()`—it cannot contain spaces, hyphens, or leading digits (whitespace inside `Axes(...)` strings acts as the name separator).
-- A single `Axes(...)` call cannot contain duplicate names, nor names colliding with `Axes` attributes or `Sequence` methods (such as `_axes`, `count`, `index`).
-- `ax.<name>` skips `__xxx__` dunder attributes and requires a valid identifier; `ax` itself is immutable (invalid attribute reads, assignments, or deletions raise `AttributeError`).
+- Axis names must satisfy `name.isidentifier()` (no spaces, hyphens, or leading digits; whitespace in `Axes(...)` separates names).
+- `Axes(...)` rejects duplicate names and names colliding with `Axes` attributes or `Sequence` methods (such as `_axes`, `count`, `index`).
+- `ax` is immutable and rejects `__xxx__` dunder names or non-identifiers with `AttributeError`.
 
-### Prohibited Arguments and Constraints in `apply`
-- Passing `keepdim`, `dim`, `dims`, or `axis` as keyword arguments to `x.apply(fn, ...)` raises `ValueError`; after a reduction, rely on automatic missing-axis broadcasting to combine with the original tensor.
-- `to` is only allowed when `on` is a single `Axis` and `fn` preserves total tensor rank (e.g., `vals, idxs = scores.apply(torch.topk, 3, on=S, to=TopK)`).
-- When `on` is omitted, `apply` treats `fn` as an elementwise shape-preserving transform and requires the output shape to match the input shape exactly.
+### `apply` and `via` Boundary Traps
+- **`apply` prohibited keywords and `to=` restriction** ([Tutorial §7](tutorial.md#7-bridging-native-functions-and-nnmodule-apply-and-via)): Passing `keepdim`, `dim`, `dims`, or `axis` raises `ValueError` (rely on missing-axis broadcasting after reductions); `to=` is valid only when `on` is a single `Axis` and `fn` preserves total tensor rank.
+- **`via` 1D `(N,)` edge contract** ([Tutorial §7](tutorial.md#7-bridging-native-functions-and-nnmodule-apply-and-via)): `fn` receives `(N, *by_sizes)` and must return `ndim == 1 + len(to_axes)` with leading size `N` (`ValueError` otherwise). In particular, `by=()` passes a 1D `(N,)` tensor and `to=()` requires a 1D `(N,)` output rather than a 0D scalar.
 
-```python
-# Reduction drops L; subtracting broadcasts automatically over missing L
-centered = x - x.apply(torch.mean, on=L)
-```
-
-### Leading Batch Flattening and Shape Contract in `via`
-Before calling `fn`, `x.via(fn, *args, by=(), to=None, **kwargs)` flattens all free axes outside `by` into a single leading dimension `N` (`N = 1` when there are no free axes) and passes a tensor of shape `(N, *by_sizes)` to `fn` (1D `(N,)` when `by=()`). On return, the output must have `ndim == 1 + len(to_axes)` and leading size `N` (1D `(N,)` when `to=()`), after which the leading dimension is unflattened back into the original free axes and the trailing dimensions are bound in order to `to_axes` (`to=None` reuses `by`). Outputs violating this contract raise `ValueError`.
-
-### `contract` and `cat` Argument Rules
-- `over` is a required keyword argument in `contract(*operands, over=...)`; pass an empty iterable (such as `over=()`) when no axes are contracted. For two-tensor Hadamard or cross-axis outer products, prefer `*`.
-- In multi-operand `contract`, a shared axis `over=D` must appear in at least 2 operands (if only one operand holds `D`, `ValueError` is raised; for single-tensor summation, call `contract(x, over=D)` or `x.apply(torch.sum, on=D)`).
-- Every `AxisPair` in `contract` must have length strictly equal to the number of operands and contain at least 2 real `Axis` entries; for 3+ operands, non-participating positions must include `& storch.skip`.
-- In `cat(*operands, on=..., to=None)`, when `on` is a cross-name `AxisPair` (such as `L_a & L_b`), `to=` is required to name the concatenated axis and `storch.skip` is not allowed.
-
-### `where` Condition Dtype Requirement
-`storch.where(cond, x, y)` strictly requires `cond.dtype is torch.bool`. Integer or floating-point masks raise `TypeError`; convert explicitly to boolean or produce the mask via comparison operators.
+### Multi-Operand `contract`, `cat`, and `where` Pitfalls
+- **Shared axis holder count in `contract`** ([Tutorial §6](tutorial.md#6-contraction-concatenation-and-conditional-selection)): When 2+ operands are passed, a shared axis `over=D` must appear in at least 2 operands (`ValueError` if held by only one; sum a single tensor separately via `contract(x, over=D)` or `x.apply(torch.sum, on=D)`).
+- **`AxisPair` arity and `skip` rules**: In `contract`, every `AxisPair` must match `len(operands)` with at least 2 real `Axis` entries (pad non-participating positions with `& storch.skip`); in `cat`, `AxisPair` forbids `storch.skip` and requires `to=`.
+- **Strict `torch.bool` mask in `where`**: Integer or floating-point `cond` tensors raise `TypeError`; convert masks to `torch.bool` explicitly.
 
 ### Comparison Operators `==`, `!=`, and Unhashability
 Comparing a `NamedTensor` with another `NamedTensor`, a `(torch.Tensor, axes)` tuple, or a Python scalar via `==` / `!=` returns an elementwise `torch.bool` `NamedTensor`. For unsupported types, `NamedTensor` returns `NotImplemented`, allowing Python to try the other operand's comparison method first and falling back to standard object identity only when neither handles it (e.g., `x == None` is `False`, `x != None` is `True`). Because `==` is overloaded, `NamedTensor` instances are unhashable and cannot be used as `dict` keys or stored in a `set`.

@@ -30,6 +30,16 @@ def _intern_pair(names: tuple[str | None, ...]) -> AxisPair:
     return pair
 
 
+def _pair_names(other: Axis | _Skip | AxisPair) -> tuple[str | None, ...] | None:
+    if isinstance(other, AxisPair):
+        return other._names  # pyright: ignore[reportPrivateUsage]
+    if isinstance(other, Axis):
+        return (other.name,)
+    if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
+        return (None,)
+    return None
+
+
 def _unpickle_skip() -> _Skip:
     return skip
 
@@ -38,13 +48,8 @@ class _Skip:
     __slots__ = ()
 
     def __and__(self, other: Axis | _Skip | AxisPair) -> AxisPair:
-        if isinstance(other, AxisPair):
-            return _intern_pair((None, *other._names))  # pyright: ignore[reportPrivateUsage]
-        if isinstance(other, Axis):
-            return _intern_pair((None, other.name))
-        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
-            return _intern_pair((None, None))
-        return NotImplemented
+        rhs = _pair_names(other)
+        return NotImplemented if rhs is None else _intern_pair((None, *rhs))
 
     def __reduce__(self) -> tuple[Callable[[], _Skip], tuple[()]]:
         return (_unpickle_skip, ())
@@ -78,13 +83,8 @@ class Axis:
         return AxisIndex(self, index)
 
     def __and__(self, other: Axis | _Skip | AxisPair) -> AxisPair:
-        if isinstance(other, AxisPair):
-            return _intern_pair((self.name, *other._names))  # pyright: ignore[reportPrivateUsage]
-        if isinstance(other, Axis):
-            return _intern_pair((self.name, other.name))
-        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
-            return _intern_pair((self.name, None))
-        return NotImplemented
+        rhs = _pair_names(other)
+        return NotImplemented if rhs is None else _intern_pair((self.name, *rhs))
 
     def __repr__(self) -> str:
         return self.name
@@ -111,13 +111,8 @@ class AxisPair:
         return len(self.items)
 
     def __and__(self, other: Axis | _Skip | AxisPair) -> AxisPair:
-        if isinstance(other, AxisPair):
-            return _intern_pair((*self._names, *other._names))
-        if isinstance(other, Axis):
-            return _intern_pair((*self._names, other.name))
-        if isinstance(other, _Skip):  # pyright: ignore[reportUnnecessaryIsInstance]
-            return _intern_pair((*self._names, None))
-        return NotImplemented
+        rhs = _pair_names(other)
+        return NotImplemented if rhs is None else _intern_pair((*self._names, *rhs))
 
     def __repr__(self) -> str:
         return " & ".join(repr(item) for item in self.items)

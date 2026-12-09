@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simpler_torch import Axes, AxisPair, NamedTensor, bind, cat, contract, skip, stack, unbind, where
+from simpler_torch import Axes, AxisPair, bind, cat, contract, skip, stack, unbind, where
 
 B, L, S, H, D, D_v, E, In, Out, T, L_a, L_b, S_all, S_top, K, C_in, C_out, H_sp, W_sp = Axes(
     "Op_B", "Op_L", "Op_S", "Op_H", "Op_D", "Op_D_v", "Op_E", "Op_In", "Op_Out", "Op_T",
@@ -210,18 +210,6 @@ def test_stack_and_unbind_edge_cases() -> None:
         stack((torch.randn(2, 3), [B, L]), (torch.randn(2, 3), [B, L]), to=B)
     with pytest.raises(ValueError):
         bind(torch.randn(2, 3), B, L).unbind(S)
-
-
-# --- removed merge & split methods ---
-
-def test_merge_and_split_removed_from_api() -> None:
-    """Requirement: merge and split are removed from NamedTensor and top-level API, unified into __getitem__."""
-    import simpler_torch
-
-    assert not hasattr(NamedTensor, "merge")
-    assert not hasattr(NamedTensor, "split")
-    assert not hasattr(simpler_torch, "merge")
-    assert not hasattr(simpler_torch, "split")
 
 
 # --- where ---

@@ -7,7 +7,7 @@ from typing import Any, overload
 import torch
 
 from .axis import Axis, AxisPair
-from .tensor import _SCALAR, NamedTensor, Operand, Scalar, TensorLike, _union_axes, as_named_tensor
+from .tensor import _SCALAR, NamedTensor, Operand, Scalar, TensorLike, _as_named_tensor, _union_axes
 
 
 def _pair_sort_key(ops: list[NamedTensor], pair: AxisPair) -> tuple[int, tuple[tuple[int, int, str], ...]]:
@@ -27,7 +27,7 @@ def _axis_sort_key(ops: list[NamedTensor], axis: Axis) -> tuple[tuple[tuple[int,
 def contract(*operands: TensorLike, over: Axis | AxisPair | Iterable[Axis | AxisPair]) -> NamedTensor:
     if not operands:
         raise ValueError("contract requires at least one operand")
-    ops = [as_named_tensor(x) for x in operands]
+    ops = [_as_named_tensor(x) for x in operands]
     items: list[Axis | AxisPair] = [over] if isinstance(over, (Axis, AxisPair)) else list(over)
     pairs: list[AxisPair] = []
     shared: list[Axis] = []
@@ -103,7 +103,7 @@ def cat(*operands: TensorLike, on: AxisPair, to: Axis) -> NamedTensor: ...
 def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> NamedTensor:
     if not operands:
         raise ValueError("cat requires at least one operand")
-    ops = [as_named_tensor(x) for x in operands]
+    ops = [_as_named_tensor(x) for x in operands]
     if isinstance(on, AxisPair):
         if len(on.items) != len(ops):
             raise ValueError(f"cat on pair length {len(on.items)} must match operand count {len(ops)}")
@@ -120,8 +120,8 @@ def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> N
         raise ValueError(f"cat operand 0 does not have axis {first_axis}")
     base = ref.shape
     del base[first_axis]
-    tensors: list[torch.Tensor] = []
-    for i, (x, axis) in enumerate(zip(ops, cat_axes)):
+    tensors: list[torch.Tensor] = [ref._tensor]
+    for i, (x, axis) in enumerate(zip(ops[1:], cat_axes[1:]), start=1):
         if axis not in x._axes:
             raise ValueError(f"cat operand {i} does not have axis {axis}")
         rest = x.shape
@@ -139,26 +139,27 @@ def cat(*operands: TensorLike, on: Axis | AxisPair, to: Axis | None = None) -> N
 def stack(*operands: TensorLike, to: Axis) -> NamedTensor:
     if not operands:
         raise ValueError("stack requires at least one operand")
-    ops = [as_named_tensor(x) for x in operands]
+    ops = [_as_named_tensor(x) for x in operands]
     ref = ops[0]
     base = ref.shape
-    for i, x in enumerate(ops):
+    tensors: list[torch.Tensor] = [ref._tensor]
+    for i, x in enumerate(ops[1:], start=1):
         if x.shape != base:
             raise ValueError(f"stack operand {i} has axes {x.shape}, expected {base}")
-    tensors = [x._tensor.permute([x._axes.index(a) for a in ref._axes]) for x in ops]
+        tensors.append(x._tensor.permute([x._axes.index(a) for a in ref._axes]))
     return NamedTensor(torch.stack(tensors, dim=0), [to, *ref._axes])
 
 
 def unbind(x: TensorLike, on: Axis) -> tuple[NamedTensor, ...]:
-    return as_named_tensor(x).unbind(on)
+    return _as_named_tensor(x).unbind(on)
 
 
 def where(cond: TensorLike, x: Operand, y: Operand) -> NamedTensor:
-    c = as_named_tensor(cond)
+    c = _as_named_tensor(cond)
     if c.dtype is not torch.bool:
         raise TypeError(f"where condition must have dtype torch.bool, got {c.dtype}")
-    vx: NamedTensor | Scalar = x if isinstance(x, _SCALAR) else as_named_tensor(x)
-    vy: NamedTensor | Scalar = y if isinstance(y, _SCALAR) else as_named_tensor(y)
+    vx: NamedTensor | Scalar = x if isinstance(x, _SCALAR) else _as_named_tensor(x)
+    vy: NamedTensor | Scalar = y if isinstance(y, _SCALAR) else _as_named_tensor(y)
     tensors = [t for t in (c, vx, vy) if isinstance(t, NamedTensor)]
     axes = _union_axes(tensors)
     cx = c._align_to(axes)

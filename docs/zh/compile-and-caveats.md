@@ -43,36 +43,24 @@ compiled = torch.compile(forward_fn, fullgraph=True, dynamic=True)
 
 
 ## 3. 接口约束与常见误区
+各算子的常规参数语义与用法见 [使用教程](tutorial.md)，本节聚焦运行期边界约束与易错陷阱。
 
-### 同名维度拒绝长度为 `1` 的隐式广播
-在二元运算、`where` 以及 `contract` 的自由维度对齐中，共有同名轴必须长度完全相等：同名轴 `1` 对 `1` 合法，`1` 对 `N > 1` 抛出 `ValueError`，仅单侧持有的轴自动广播。若需要沿某一维度广播，应确保只在一个操作数上保留该轴（例如通过单点索引 `A[0]` 或归约算子消去该轴，或用不同 `Axis` 区分两个维度）。
+### 同名维度长度为 `1` 拒绝隐式广播
+在二元运算、`where` 以及 `contract` 自由维度对齐中（见 [使用教程 §5](tutorial.md#5-运算符与按名对齐广播)），共有同名轴出现 `1` 对 `N > 1` 时直接抛出 `ValueError` 而非隐式广播。若需沿该维度广播，应先在单侧通过单点索引 `A[0]` 或归约消去该轴，或用不同 `Axis` 名称区分两个维度。
 
 ### `Axis` / `Axes` / `ax` 命名与保留字限制
-- 单个维度名称必须满足 `name.isidentifier()`，不能包含空格、连字符或以数字开头（`Axes(...)` 字符串参数中的空白字符用作名称分隔符）。
-- 同一次 `Axes(...)` 调用中不能出现重复名称，也不能与 `Axes` 自身属性或 `Sequence` 方法（如 `_axes`、`count`、`index`）重名。
-- `ax.<name>` 跳过 `__xxx__` 魔术属性并要求合法标识符，且对象本身不可修改（非法访问、赋值或删除均抛出 `AttributeError`）。
+- 维度名须满足 `name.isidentifier()`（不含空格、连字符或前导数字；`Axes(...)` 中的空白字符用作分隔符）。
+- `Axes(...)` 拒绝重复名称及与 `Axes` 属性或 `Sequence` 方法（如 `_axes`、`count`、`index`）冲突的名称。
+- `ax` 不可修改，访问 `__xxx__` 魔术属性或非法标识符以及赋值、删除属性均抛出 `AttributeError`。
 
-### `apply` 的禁止参数与使用边界
-- 调用 `x.apply(fn, ...)` 时禁止在关键字参数中传入 `keepdim`、`dim`、`dims` 或 `axis`（传入会直接抛出 `ValueError`）；归约后若需与原张量继续运算，直接利用缺失轴自动广播即可。
-- `to` 参数仅允许在 `on` 为单个 `Axis` 且 `fn` 不改变张量总维数时使用（例如 `vals, idxs = scores.apply(torch.topk, 3, on=S, to=TopK)`）。
-- 不传 `on` 时，`apply` 视为逐元素保形变换，要求输出形状与输入完全一致。
+### `apply` 与 `via` 桥接边界陷阱
+- **`apply` 禁止关键字与 `to=` 阶数限制**（见 [使用教程 §7](tutorial.md#7-原生函数与-nnmodule-桥接apply-与-via)）：传入 `keepdim`、`dim`、`dims` 或 `axis` 会抛出 `ValueError`（归约后直接利用缺轴广播参与后续运算）；`to=` 仅允许在 `on` 为单个 `Axis` 且 `fn` 不改变张量总阶数时使用。
+- **`via` 在空轴序列下的 1D `(N,)` 形状契约**（见 [使用教程 §7](tutorial.md#7-原生函数与-nnmodule-桥接apply-与-via)）：`fn` 接收 `(N, *by_sizes)` 并须返回阶数等于 `1 + len(to_axes)` 且首维长度为 `N` 的张量（违反时抛出 `ValueError`）；尤其当 `by=()` 时输入为 1D `(N,)`，当 `to=()` 时返回值也须保留首维 `N` 为 1D `(N,)` 而非 0D 标量。
 
-```python
-# 归约移除 L 轴后直接相减，自动按缺失轴广播
-centered = x - x.apply(torch.mean, on=L)
-```
-
-### `via` 的前导批次展平与输入输出形状约定
-`x.via(fn, *args, by=(), to=None, **kwargs)` 在调用 `fn` 前，会将除 `by` 之外的全部自由维度展平为单一前导维 `N`（无自由维度时 `N = 1`），以形状 `(N, *by_sizes)` 传入 `fn`（当 `by=()` 时输入为 1D 形状 `(N,)`）。调用返回后，要求输出形状满足维度数等于 `1 + len(to_axes)` 且首维长度为 `N`（当 `to=()` 时输出为 1D 形状 `(N,)`），随后将首维还原为原自由维度并按序绑定末尾维度为 `to_axes`（`to=None` 时默认沿用 `by`）。不符合该形状约定的输出会抛出 `ValueError`。
-
-### `contract` 与 `cat` 参数规范
-- `contract(*operands, over=...)` 的 `over` 为必填关键字参数；无缩并维度时需显式传入空可迭代对象（如 `over=()`）。两张量的哈达玛积或跨异名轴外积建议直接使用 `*`。
-- 多操作数调用 `contract` 时，共享轴 `over=D` 要求至少 2 个操作数持有 `D`（若其中仅有一个操作数持有 `D` 会抛出 `ValueError`；单张量沿轴求和请单独调用 `contract(x, over=D)` 或 `x.apply(torch.sum, on=D)`）。
-- `contract` 中的配对 `AxisPair` 长度必须严格等于操作数个数且至少包含 2 个有效 `Axis`，三操作数及以上时未参与配对的位置不能省略 `& storch.skip`。
-- `cat(*operands, on=..., to=None)` 在 `on` 为异名配对 `AxisPair`（如 `L_a & L_b`）时，必须传入 `to=` 指定拼接后的目标维度名，且配对链中不允许包含 `storch.skip`。
-
-### `where` 条件类型限制
-`storch.where(cond, x, y)` 严格要求 `cond.dtype is torch.bool`。传入整型或浮点掩码会抛出 `TypeError`，需先显式转换为布尔类型或通过比较运算符生成。
+### 多操作数 `contract`、`cat` 与 `where` 常见误区
+- **`contract` 共享轴的最小持有数**（见 [使用教程 §6](tutorial.md#6-缩并拼接与条件选择)）：传入 2 个及以上操作数时，共享轴 `over=D` 至少需出现在 2 个操作数中（仅单操作数持有会抛出 `ValueError`；单张量求和请单独调用 `contract(x, over=D)` 或 `x.apply(torch.sum, on=D)`）。
+- **`AxisPair` 长度对齐与 `skip` 限制**：`contract` 中每个 `AxisPair` 长度须严格等于操作数个数且至少含 2 个有效 `Axis`（未参与位置不可省略 `& storch.skip`）；`cat` 中的 `AxisPair` 禁止包含 `storch.skip` 且必须指定 `to=`。
+- **`where` 严格要求 `torch.bool` 掩码**：传入整型或浮点 `cond` 会抛出 `TypeError`，需先显式转为布尔张量。
 
 ### 比较运算符 `==`、`!=` 与不可哈希性
 `NamedTensor` 与 `NamedTensor`、`(torch.Tensor, axes)` 元组或 Python 标量执行 `==` / `!=` 时，返回 `torch.bool` 类型的逐元素比较 `NamedTensor`；对其他不支持的类型返回 `NotImplemented`，Python 随后会尝试调用对方的比较方法，仅在双方均未处理时才回退为标准对象身份比较（如 `x == None` 为 `False`，`x != None` 为 `True`）。由于重载了 `==`，`NamedTensor` 实例不可哈希，不能作为 `dict` 键或放入 `set`。
